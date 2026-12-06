@@ -16,6 +16,8 @@ alpine_3.23_3.23_arm64_cloud.zip
 alpine_3.23_3.23_arm64_default.zip
 alpine_3.24_3.24_arm64_cloud.zip
 alpine_3.24_3.24_arm64_default.zip
+alpine_3.25_3.25_arm64_cloud.zip
+alpine_3.25_3.25_arm64_default.zip
 alpine_edge_edge_arm64_cloud.zip
 archlinux_current_current_arm64_cloud.zip
 archlinux_current_current_arm64_default.zip
