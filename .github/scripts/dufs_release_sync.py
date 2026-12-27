@@ -186,6 +186,26 @@ def publish(endpoint: str, user: str, password: str, path: Path, rel: str,
     raise AssertionError("unreachable")
 
 
+def mirror_catalog(endpoint: str) -> dict:
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("DUFS_PUBLISH_URL must be an http(s) URL")
+    url = f"{parsed.scheme}://{parsed.netloc}/catalog.json"
+    for attempt in range(3):
+        try:
+            with urlopen(url, timeout=5) as response:
+                catalog = json.load(response)
+            if not isinstance(catalog, dict) or not all(isinstance(catalog.get(key), dict)
+                                                      for key in ("entries", "sources")):
+                raise ValueError("Missing or malformed Dufs catalog indexes")
+            return catalog
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    raise AssertionError("unreachable")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -204,17 +224,10 @@ def main() -> int:
         raise SystemExit("DUFS_PUBLISH_URL, DUFS_PUBLISH_USER and DUFS_PUBLISH_PASSWORD are required")
     catalog = {"entries": {}, "sources": {}}
     if not args.dry_run:
-        parsed = urlparse(endpoint)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            raise ValueError("DUFS_PUBLISH_URL must be an http(s) URL")
-        catalog_url = f"{parsed.scheme}://{parsed.netloc}/catalog.json"
-        # Probe before listing releases or fetching any large GitHub assets.
-        with urlopen(catalog_url, timeout=5) as response:
-            catalog = json.load(response)
-        if not isinstance(catalog, dict):
-            raise ValueError("Dufs catalog must be a JSON object")
+        catalog = mirror_catalog(endpoint)
     releases = release_list(args.repository, None if args.all_releases else (args.tag or None), token)
     count = 0
+    matched = 0
     releases.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "")
     for release in releases:
         tag = str(release.get("tag_name", ""))
@@ -228,6 +241,7 @@ def main() -> int:
             source = str(asset.get("browser_download_url", ""))
             if not source:
                 continue
+            matched += 1
             expected = str(asset.get("digest") or "").removeprefix("sha256:")
             published_at = asset.get("updated_at") or release.get("published_at") or ""
             prior = catalog.get("sources", {}).get(source, {})
@@ -250,6 +264,12 @@ def main() -> int:
                     raise RuntimeError(f"SHA256 mismatch for {source}: expected {expected}, got {digest}")
                 result = publish(endpoint, user, password, local, rel, source, tag, published_at)
                 print(f"published {rel} sha256={digest} result={result.get('status')}", flush=True)
+    if args.asset and not matched:
+        raise ValueError("Requested image is absent from the selected release")
+    if not args.dry_run and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            print(f"Checked {matched} GitHub release assets. Published {count} to Dufs. "
+                  f"{matched - count} already matched the catalog.", file=report)
     print(f"dufs mirror assets={count}", flush=True)
     return 0
 
