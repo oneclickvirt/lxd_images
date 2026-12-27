@@ -125,6 +125,24 @@ def fix_fedora_boot(guest, root):
         write_config(guest, path, '\n'.join(lines) + '\n')
 
 
+def enable_bionic_networkd(guest):
+    """Start networkd even when cloud-init creates the first Netplan file after generators run."""
+    unit = 'systemd-networkd.service'
+    base = '/etc/systemd/system/'
+    link = base + 'multi-user.target.wants/' + unit
+    # Do not override an administrator unit, mask, existing renderer or network config.
+    if any(guest.is_symlink(p) or guest.exists(p) for p in (link, base + unit)):
+        return
+    if any(guest.glob_expand(prefix + '/netplan/*.yaml') for prefix in ('/etc', '/lib', '/usr/lib')):
+        return
+    vendor = '/lib/systemd/system/' + unit
+    if not all(guest.is_file(p, followsymlinks=True) for p in
+               (vendor, '/lib/systemd/system-generators/netplan', '/lib/systemd/systemd-networkd')):
+        raise ValueError('Missing Bionic Netplan or networkd files')
+    guest.mkdir_p(str(Path(link).parent))
+    guest.ln_s(vendor, link)
+
+
 def repair_disk(disk, match):
     import guestfs
     validate_disk(disk)
@@ -142,6 +160,8 @@ def repair_disk(disk, match):
         guest.mount(root, '/')
         if match[1] == 'fedora_41_41':
             fix_fedora_boot(guest, root)
+        if match[1] == 'ubuntu_18.04_bionic' and arch == 'aarch64' and match[3] == 'cloud':
+            enable_bionic_networkd(guest)
         repair_guest(guest)
         guest.umount_all()
         guest.shutdown()

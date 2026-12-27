@@ -25,6 +25,31 @@ class RetainedVMTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select([bad], bad['name'])
 
+    def test_bionic_cloud_starts_networkd_without_overriding_masks_or_netplan(self):
+        from repair_vm_archive import enable_bionic_networkd
+        from unittest.mock import Mock
+        unit = 'systemd-networkd.service'
+        target = '/lib/systemd/system/' + unit
+        link = '/etc/systemd/system/multi-user.target.wants/' + unit
+        guest = Mock()
+        guest.is_file.return_value = True
+        guest.is_symlink.return_value = guest.exists.return_value = False
+        guest.glob_expand.return_value = []
+        enable_bionic_networkd(guest)
+        guest.ln_s.assert_called_once_with(target, link)
+        guest.ln_s.reset_mock()
+        for path in (link, '/etc/systemd/system/' + unit):
+            guest.is_symlink.side_effect = lambda p: p == path
+            enable_bionic_networkd(guest)
+        guest.is_symlink.side_effect = None
+        guest.glob_expand.return_value = ['/etc/netplan/custom.yaml']
+        enable_bionic_networkd(guest)
+        guest.glob_expand.return_value = []
+        guest.is_file.return_value = False
+        with self.assertRaises(ValueError):
+            enable_bionic_networkd(guest)
+        guest.ln_s.assert_not_called()
+
     def test_only_correct_global_directive(self):
         config = '#PubkeyAuthentication no\nPubkeyAuthentication no\nPasswordAuthentication no\nMatch User a\n PubkeyAuthentication no\n'
         expected = config.replace('\nPubkeyAuthentication no', '\nPubkeyAuthentication yes')
