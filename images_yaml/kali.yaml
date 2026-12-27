@@ -1704,6 +1704,8 @@ files:
     iface eth0 inet dhcp
 
     source /etc/network/interfaces.d/*.cfg
+  types:
+  - container
 - name: meta-data
   generator: cloud-init
   variants:
@@ -1720,6 +1722,31 @@ files:
   generator: cloud-init
   variants:
   - cloud
+- generator: lxd-agent
+  name: lxd-agent
+  types:
+  - vm
+- generator: fstab
+  types:
+  - vm
+- path: /etc/network/interfaces
+  generator: dump
+  types:
+  - vm
+  content: |
+    auto lo
+    iface lo inet loopback
+
+    auto enp5s0
+    iface enp5s0 inet dhcp
+- path: /etc/default/grub.d/50-lxd.cfg
+  generator: dump
+  types:
+  - vm
+  content: |
+    GRUB_TIMEOUT=0
+    GRUB_RECORDFAIL_TIMEOUT=0
+    GRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0 console=ttyAMA0"
 packages:
   manager: apt
   update: true
@@ -1757,6 +1784,26 @@ packages:
     action: install
     variants:
     - cloud
+  - packages:
+    - grub-efi-amd64
+    - linux-image-amd64
+    - initramfs-tools
+    - cloud-guest-utils
+    action: install
+    types:
+    - vm
+    architectures:
+    - amd64
+  - packages:
+    - grub-efi-arm64
+    - linux-image-arm64
+    - initramfs-tools
+    - cloud-guest-utils
+    action: install
+    types:
+    - vm
+    architectures:
+    - arm64
   repositories:
   - name: sources.list
     url: deb http://kali.download/kali {{ image.release }} main non-free contrib
@@ -1867,6 +1914,73 @@ actions:
   variants:
   - cloud
   - default
+- trigger: post-files
+  types:
+  - vm
+  action: |
+    #!/bin/sh
+    set -eu
+    # hosted-kali-efi
+    case "$(dpkg --print-architecture)" in
+      amd64) target=x86_64; boot=BOOTX64.EFI ;;
+      arm64) target=arm64; boot=BOOTAA64.EFI ;;
+      *) exit 1 ;;
+    esac
+    case "${LXD_IMAGEBUILDER_ROOT_UUID}" in UUID=?*) ;; *) exit 1 ;; esac
+    grub-install --target="$target-efi" --no-nvram --removable
+    test -s "/boot/efi/EFI/BOOT/$boot"
+    update-grub
+    sed -i "s#root=[^ ]*#root=${LXD_IMAGEBUILDER_ROOT_UUID}#g" /boot/grub/grub.cfg
+    grep -Fq "root=${LXD_IMAGEBUILDER_ROOT_UUID}" /boot/grub/grub.cfg
+    systemctl enable networking.service
+- trigger: post-files
+  types:
+  - vm
+  action: |
+    #!/bin/sh
+    set -eu
+    # hosted-ubuntu-root-growth
+    install -d /usr/local/sbin
+    cat << 'IMAGE_GROW_ROOT' > /usr/local/sbin/image-grow-root
+    #!/bin/sh
+    set -eu
+    # Resolve the mounted root instead of assuming a SCSI bus or partition number.
+    root=$(readlink -f "$(findmnt -n -o SOURCE /)")
+    case "$root" in /dev/*) ;; *) echo 'Root is not a block device' >&2; exit 1;; esac
+    [ "$(findmnt -n -o FSTYPE /)" = ext4 ] || { echo 'Expected an ext4 root' >&2; exit 1; }
+    [ "$(lsblk -dn -o TYPE "$root")" = part ] || { echo 'Expected a plain root partition' >&2; exit 1; }
+    parent=$(lsblk -dn -o PKNAME "$root")
+    part=$(cat "/sys/class/block/${root##*/}/partition")
+    case "$parent" in ''|*/*|*[!a-zA-Z0-9_.-]*) echo 'Invalid root disk' >&2; exit 1;; esac
+    case "$part" in ''|*[!0-9]*) echo 'Invalid root partition number' >&2; exit 1;; esac
+    [ "$part" -gt 0 ]
+    if output=$(growpart "/dev/$parent" "$part" 2>&1); then
+      printf '%s\n' "$output"
+    else
+      status=$?
+      printf '%s\n' "$output"
+      # growpart uses exit 1 for the normal case on subsequent boots.
+      if [ "$status" -ne 1 ] || ! printf '%s\n' "$output" | grep -q '^NOCHANGE:'; then
+        exit "$status"
+      fi
+    fi
+    resize2fs "$root"
+    IMAGE_GROW_ROOT
+    chmod 0755 /usr/local/sbin/image-grow-root
+    cat << 'IMAGE_GROW_SERVICE' > /etc/systemd/system/lxd-growpart.service
+    [Unit]
+    Description=Grow the mounted ext4 root partition
+    After=local-fs.target
+
+    [Service]
+    Type=oneshot
+    RemainAfterExit=yes
+    ExecStart=/usr/local/sbin/image-grow-root
+
+    [Install]
+    WantedBy=multi-user.target
+    IMAGE_GROW_SERVICE
+    systemctl enable lxd-growpart.service
 - trigger: post-files
   action: |
     #!/bin/sh

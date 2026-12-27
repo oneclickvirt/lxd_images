@@ -41,6 +41,8 @@ files:
     TYPE=Ethernet
     MTU=
     DHCP_HOSTNAME=`cat /proc/sys/kernel/hostname`
+  types:
+  - container
 - name: ifcfg-eth0.lxd
   path: /etc/sysconfig/network-scripts/ifcfg-eth0
   generator: template
@@ -53,6 +55,8 @@ files:
     MTU=
     DHCP_HOSTNAME=`cat /proc/sys/kernel/hostname`
     IPV6INIT=yes
+  types:
+  - container
 - name: network
   path: /etc/sysconfig/network
   generator: dump
@@ -95,6 +99,8 @@ files:
 - name: fstab
   path: /etc/fstab
   generator: dump
+  types:
+  - container
 - name: cloud-init-system_info-distro
   path: /etc/cloud/cloud.cfg.d/99_lxd.cfg
   generator: dump
@@ -105,6 +111,12 @@ files:
         distro: fedora
   variants:
   - cloud
+- generator: fstab
+  types:
+  - vm
+- generator: lxd-agent
+  types:
+  - vm
 packages:
   manager: yum
   update: true
@@ -147,6 +159,31 @@ packages:
     releases:
     - '8'
     - '9'
+  - packages:
+    - dracut
+    - grub2-tools
+    - NetworkManager
+    - cloud-utils-growpart
+    - e2fsprogs
+    action: install
+    types:
+    - vm
+  - packages:
+    - grub2-efi-x64
+    - kernel
+    action: install
+    types:
+    - vm
+    architectures:
+    - x86_64
+  - packages:
+    - grub2-efi-aa64
+    - kernel-uek
+    action: install
+    types:
+    - vm
+    architectures:
+    - aarch64
   repositories:
   - name: AppStream
     url: |-
@@ -168,6 +205,8 @@ actions:
 
     # Disable loginuid in PAM stack
     sed -i '/^session.*pam_loginuid.so/s/^session/# session/' /etc/pam.d/*
+  types:
+  - container
 - trigger: post-unpack
   action: |-
     #!/bin/sh
@@ -283,6 +322,65 @@ actions:
         fi
       done
     ' sh {} +
+- trigger: post-files
+  types:
+  - vm
+  action: |
+    #!/bin/sh
+    set -eu
+    # hosted-oracle-efi
+    case "$(uname -m)" in
+      x86_64) suffix=x64 ;;
+      aarch64) suffix=aa64 ;;
+      *) exit 1 ;;
+    esac
+    root=${LXD_IMAGEBUILDER_ROOT_UUID}
+    case "$root" in UUID=?*) uuid=${root#UUID=} ;; *) exit 1 ;; esac
+    case "$uuid" in *[!A-Fa-f0-9-]*) exit 1 ;; esac
+    version=$(find /lib/modules/ -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)
+    test -n "$version"
+    if [ ! -s "/boot/vmlinuz-$version" ]; then
+      cp "/lib/modules/$version/vmlinuz" "/boot/vmlinuz-$version"
+    fi
+    dracut --force --no-hostonly --add-drivers "virtio_pci virtio_blk virtio_scsi virtio_net" "/boot/initramfs-$version.img" "$version"
+    test -s "/boot/initramfs-$version.img"
+    efi=/boot/efi/EFI
+    loader=$(find "$efi" -iname "grub$suffix.efi" -type f -print -quit)
+    test -s "$loader"
+    mkdir -p "$efi/BOOT" /boot/grub2
+    cp "$loader" "$efi/BOOT/BOOT$(echo "$suffix" | tr 'a-z' 'A-Z').EFI"
+    # The removable loader must work even with an empty firmware variable store.
+    # The distro can subsequently replace /boot/grub2/grub.cfg on kernel updates.
+    cat > /boot/grub2/grub.cfg <<EOF
+    set timeout=0
+    menuentry 'Oracle Linux' {
+        search --no-floppy --fs-uuid --set=root $uuid
+        linux /boot/vmlinuz-$version root=$root ro console=tty1 console=ttyS0 console=ttyAMA0
+        initrd /boot/initramfs-$version.img
+    }
+    EOF
+    for vendor in BOOT redhat oracle "$(basename "$(dirname "$loader")")"; do
+      mkdir -p "$efi/$vendor"
+      cat > "$efi/$vendor/grub.cfg" <<EOF
+    search --no-floppy --fs-uuid --set=root $uuid
+    set prefix=(\$root)/boot/grub2
+    configfile \$prefix/grub.cfg
+    EOF
+    done
+    mkdir -p /etc/NetworkManager/system-connections
+    profile=/etc/NetworkManager/system-connections/ocv-guest.nmconnection
+    cat > "$profile" <<'EOF'
+    [connection]
+    id=ocv-guest
+    type=ethernet
+    autoconnect=true
+    [ipv4]
+    method=auto
+    [ipv6]
+    method=auto
+    EOF
+    chmod 600 "$profile"
+    systemctl enable NetworkManager.service
 - trigger: post-files
   action: |
     #!/bin/sh

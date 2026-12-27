@@ -1,5 +1,6 @@
 """Apply compatibility fixes after every upstream definition refresh."""
 from pathlib import Path
+from vm_root_growth import GROW_ROOT as UBUNTU_GROW_ROOT, GROW_UNIT
 import re
 from append_image_actions import serialize, normalize_el_boot
 from verify_image_definitions import verify
@@ -78,34 +79,8 @@ def ubuntu_arm_device_budget(document):
     files.append(config)
 
 
-UBUNTU_GROW_ROOT = r'''#!/bin/sh
-set -eu
-# Resolve the mounted root instead of assuming a SCSI bus or partition number.
-root=$(readlink -f "$(findmnt -n -o SOURCE /)")
-case "$root" in /dev/*) ;; *) echo 'Root is not a block device' >&2; exit 1;; esac
-[ "$(findmnt -n -o FSTYPE /)" = ext4 ] || { echo 'Expected an ext4 root' >&2; exit 1; }
-[ "$(lsblk -dn -o TYPE "$root")" = part ] || { echo 'Expected a plain root partition' >&2; exit 1; }
-parent=$(lsblk -dn -o PKNAME "$root")
-part=$(cat "/sys/class/block/${root##*/}/partition")
-case "$parent" in ''|*/*|*[!a-zA-Z0-9_.-]*) echo 'Invalid root disk' >&2; exit 1;; esac
-case "$part" in ''|*[!0-9]*) echo 'Invalid root partition number' >&2; exit 1;; esac
-[ "$part" -gt 0 ]
-if output=$(growpart "/dev/$parent" "$part" 2>&1); then
-  printf '%s\n' "$output"
-else
-  status=$?
-  printf '%s\n' "$output"
-  # growpart uses exit 1 for the normal case on subsequent boots.
-  if [ "$status" -ne 1 ] || ! printf '%s\n' "$output" | grep -q '^NOCHANGE:'; then
-    exit "$status"
-  fi
-fi
-resize2fs "$root"
-'''
-
-
-def ubuntu_vm_compat(document):
-    """Keep netplan's renderer enabled and grow the actual ext4 root device."""
+def vm_root_growth(document):
+    """Grow the actual ext4 root device in Debian and Ubuntu VMs."""
     actions = document.setdefault('actions', [])
     for entry in actions:
         if ('growpart /dev/sda 2' not in entry['action']
@@ -113,9 +88,12 @@ def ubuntu_vm_compat(document):
             continue
         match = re.search(r'/etc/systemd/system/((?:incus|lxd)-growpart)\.service', entry['action'])
         if not match or entry.get('types') != ['vm']:
-            raise ValueError('Ubuntu root growth hook contract changed')
-        service = match[1]
-        entry['action'] = '''#!/bin/sh
+            raise ValueError('VM root growth hook contract changed')
+        entry['action'] = growth_action(match[1])
+
+
+def growth_action(service):
+    return ('''#!/bin/sh
 set -eu
 # hosted-ubuntu-root-growth
 install -d /usr/local/sbin
@@ -123,20 +101,14 @@ cat << 'IMAGE_GROW_ROOT' > /usr/local/sbin/image-grow-root
 ''' + UBUNTU_GROW_ROOT + '''IMAGE_GROW_ROOT
 chmod 0755 /usr/local/sbin/image-grow-root
 cat << 'IMAGE_GROW_SERVICE' > /etc/systemd/system/SERVICE_NAME.service
-[Unit]
-Description=Grow the mounted ext4 root partition
-After=local-fs.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/sbin/image-grow-root
-
-[Install]
-WantedBy=multi-user.target
-IMAGE_GROW_SERVICE
+''' + GROW_UNIT + '''IMAGE_GROW_SERVICE
 systemctl enable SERVICE_NAME.service
-'''.replace('SERVICE_NAME', service)
+''').replace('SERVICE_NAME', service)
+
+
+def ubuntu_vm_compat(document):
+    vm_root_growth(document)
+    actions = document['actions']
     network = {'trigger': 'post-packages', 'types': ['vm'],
                'releases': ['noble', 'resolute'], 'action': '''#!/bin/sh
 set -eu
@@ -383,6 +355,135 @@ done
     actions = document.setdefault('actions', [])
     if not any('hosted-suse-repository-https' in a['action'] for a in actions):
         actions.insert(0, hook)
+
+
+def kali_vm_compat(document):
+    """Build a bootable disk without changing the Kali container definition."""
+    files = document.setdefault('files', [])
+    for item in files:
+        if item.get('path') == '/etc/network/interfaces' and 'types' not in item:
+            item['types'] = ['container']
+    for item in [
+        {'generator': 'lxd-agent', 'name': 'lxd-agent', 'types': ['vm']},
+        {'generator': 'fstab', 'types': ['vm']},
+        {'path': '/etc/network/interfaces', 'generator': 'dump', 'types': ['vm'],
+         'content': 'auto lo\niface lo inet loopback\n\nauto enp5s0\niface enp5s0 inet dhcp\n'},
+        {'path': '/etc/default/grub.d/50-lxd.cfg', 'generator': 'dump', 'types': ['vm'],
+         'content': 'GRUB_TIMEOUT=0\nGRUB_RECORDFAIL_TIMEOUT=0\nGRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0 console=ttyAMA0"\n'},
+    ]:
+        if item not in files:
+            files.append(item)
+    packages = document.setdefault('packages', {}).setdefault('sets', [])
+    for arch in ['amd64', 'arm64']:
+        item = {'packages': ['grub-efi-' + arch, 'linux-image-' + arch, 'initramfs-tools', 'cloud-guest-utils'],
+                'action': 'install', 'types': ['vm'], 'architectures': [arch]}
+        if item not in packages:
+            packages.append(item)
+    actions = document.setdefault('actions', [])
+    actions[:] = [a for a in actions if '# hosted-kali-efi' not in a['action']]
+    # Install the removable loader. The target VM has fresh UEFI variables.
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': r'''#!/bin/sh
+set -eu
+# hosted-kali-efi
+case "$(dpkg --print-architecture)" in
+  amd64) target=x86_64; boot=BOOTX64.EFI ;;
+  arm64) target=arm64; boot=BOOTAA64.EFI ;;
+  *) exit 1 ;;
+esac
+case "${LXD_IMAGEBUILDER_ROOT_UUID}" in UUID=?*) ;; *) exit 1 ;; esac
+grub-install --target="$target-efi" --no-nvram --removable
+test -s "/boot/efi/EFI/BOOT/$boot"
+update-grub
+sed -i "s#root=[^ ]*#root=${LXD_IMAGEBUILDER_ROOT_UUID}#g" /boot/grub/grub.cfg
+grep -Fq "root=${LXD_IMAGEBUILDER_ROOT_UUID}" /boot/grub/grub.cfg
+systemctl enable networking.service
+'''})
+    actions[:] = [a for a in actions if 'lxd-growpart.service' not in a['action']]
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': growth_action('lxd-growpart')})
+
+
+def oracle_vm_compat(document):
+    """Supply the disk, initramfs, firmware loader and agent missing from the ISO rootfs."""
+    files = document.setdefault('files', [])
+    for item in files:
+        if item.get('path') in ('/etc/fstab', '/etc/sysconfig/network-scripts/ifcfg-eth0') and not item.get('types'):
+            item['types'] = ['container']
+    for item in [{'generator': 'fstab', 'types': ['vm']},
+                 {'generator': 'lxd-agent', 'types': ['vm']}]:
+        if item not in files:
+            files.append(item)
+    sets = document.setdefault('packages', {}).setdefault('sets', [])
+    for packages, arch in [
+        (['dracut', 'grub2-tools', 'NetworkManager', 'cloud-utils-growpart', 'e2fsprogs'], None),
+        (['grub2-efi-x64', 'kernel'], 'x86_64'),
+        (['grub2-efi-aa64', 'kernel-uek'], 'aarch64'),
+    ]:
+        item = {'packages': packages, 'action': 'install', 'types': ['vm']}
+        if arch:
+            item['architectures'] = [arch]
+        if not any({k: v for k, v in old.items() if k != 'flags'} == item for old in sets):
+            sets.append(item)
+    actions = document.setdefault('actions', [])
+    for entry in actions:
+        if '# Disable SELinux' in entry['action'] and not entry.get('types'):
+            entry['types'] = ['container']
+    actions[:] = [item for item in actions if '# hosted-oracle-efi' not in item['action']]
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': r'''#!/bin/sh
+set -eu
+# hosted-oracle-efi
+case "$(uname -m)" in
+  x86_64) suffix=x64 ;;
+  aarch64) suffix=aa64 ;;
+  *) exit 1 ;;
+esac
+root=${LXD_IMAGEBUILDER_ROOT_UUID}
+case "$root" in UUID=?*) uuid=${root#UUID=} ;; *) exit 1 ;; esac
+case "$uuid" in *[!A-Fa-f0-9-]*) exit 1 ;; esac
+version=$(find /lib/modules/ -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)
+test -n "$version"
+if [ ! -s "/boot/vmlinuz-$version" ]; then
+  cp "/lib/modules/$version/vmlinuz" "/boot/vmlinuz-$version"
+fi
+dracut --force --no-hostonly --add-drivers "virtio_pci virtio_blk virtio_scsi virtio_net" "/boot/initramfs-$version.img" "$version"
+test -s "/boot/initramfs-$version.img"
+efi=/boot/efi/EFI
+loader=$(find "$efi" -iname "grub$suffix.efi" -type f -print -quit)
+test -s "$loader"
+mkdir -p "$efi/BOOT" /boot/grub2
+cp "$loader" "$efi/BOOT/BOOT$(echo "$suffix" | tr 'a-z' 'A-Z').EFI"
+# The removable loader must work even with an empty firmware variable store.
+# The distro can subsequently replace /boot/grub2/grub.cfg on kernel updates.
+cat > /boot/grub2/grub.cfg <<EOF
+set timeout=0
+menuentry 'Oracle Linux' {
+    search --no-floppy --fs-uuid --set=root $uuid
+    linux /boot/vmlinuz-$version root=$root ro console=tty1 console=ttyS0 console=ttyAMA0
+    initrd /boot/initramfs-$version.img
+}
+EOF
+for vendor in BOOT redhat oracle "$(basename "$(dirname "$loader")")"; do
+  mkdir -p "$efi/$vendor"
+  cat > "$efi/$vendor/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root $uuid
+set prefix=(\$root)/boot/grub2
+configfile \$prefix/grub.cfg
+EOF
+done
+mkdir -p /etc/NetworkManager/system-connections
+profile=/etc/NetworkManager/system-connections/ocv-guest.nmconnection
+cat > "$profile" <<'EOF'
+[connection]
+id=ocv-guest
+type=ethernet
+autoconnect=true
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+EOF
+chmod 600 "$profile"
+systemctl enable NetworkManager.service
+'''})
 
 
 def normalize(root):
@@ -714,6 +815,12 @@ done
             vm_storage_drivers(document)
         if path.stem == 'rockylinux':
             rocky_download_budget(document)
+        if path.stem == 'kali':
+            kali_vm_compat(document)
+        if path.stem == 'oracle':
+            oracle_vm_compat(document)
+        if path.stem == 'debian':
+            vm_root_growth(document)
         if path.stem == 'ubuntu':
             ubuntu_arm_device_budget(document)
             ubuntu_vm_compat(document)

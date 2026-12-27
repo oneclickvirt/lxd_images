@@ -96,7 +96,11 @@ def matrix(data, repo, distro='all', scope='current', kind='container', architec
     rows=[]
     for name,config in sorted(data['distros'].items()):
         if distro != 'all' and distro != name: continue
-        if kind == 'vm' and name in ('kali','oracle'): continue
+        if kind == 'vm' and name == 'oracle' and not (
+                include_manual_releases and distro == 'oracle' and exact_release in ('8', '9') and variant == 'cloud'):
+            continue
+        if kind == 'vm' and name == 'kali' and (distro != 'kali' or not exact_release or not include_manual_releases):
+            continue
         if variant and variant not in config['variants']: raise ValueError('unknown image variant')
         releases = config['releases']
         if exact_release and include_manual_releases:

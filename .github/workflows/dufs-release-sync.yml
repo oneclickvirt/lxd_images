@@ -10,7 +10,7 @@ name: Mirror image releases to Dufs
       - 'Multi-Distro Images Build'
       - 'Multi-Distro KVM Images Builder'
       - 'Hosted image build and boot validation'
-      - 'Replace inherited SSH identities in published container images'
+      - 'Repair SSH identities and retained VM boot files'
       - 'Build LXD Simplestreams'
     types: [completed]
   schedule:
@@ -41,7 +41,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.head_branch == github.event.repository.default_branch)
-    name: Publish verified image assets to Dufs
+    name: Check Dufs and synchronize verified images when reachable
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -58,7 +58,29 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Check mirror catalog before downloading release assets
+        id: catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=.github/scripts python3 - <<'PYTHON'
+          import os
+          from dufs_release_sync import mirror_catalog
+          try:
+              mirror_catalog(os.environ["DUFS_PUBLISH_URL"])
+          except OSError:
+              print("::warning title=Dufs unavailable::Mirror catalog unreachable after three attempts.")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("### Mirror sync deferred\nNo images copied. The Dufs catalog is unreachable. "
+                        "GitHub Releases remain available. Scheduled runs will retry.", file=summary)
+              if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+                  raise SystemExit(1)
+          else:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("reachable=true", file=output)
+          PYTHON
       - name: Mirror release assets
+        if: steps.catalog.outputs.reachable == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -73,7 +95,4 @@ jobs:
           if [[ -n "$INPUT_ASSET" ]]; then
             args+=(--asset "$INPUT_ASSET")
           fi
-          if ! python3 .github/scripts/dufs_release_sync.py \
-            --repository "$GITHUB_REPOSITORY" "${args[@]}"; then
-            echo "::warning title=Dufs mirror sync failed::GitHub Release assets remain available. The mirror will retry on the next scheduled run."
-          fi
+          python3 .github/scripts/dufs_release_sync.py --repository "$GITHUB_REPOSITORY" "${args[@]}"
