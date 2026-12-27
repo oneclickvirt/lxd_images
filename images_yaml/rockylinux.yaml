@@ -97,6 +97,27 @@ targets:
         - 8
         - 9
 files:
+- path: /etc/NetworkManager/system-connections/ocv-eth0.nmconnection
+  generator: dump
+  mode: '0600'
+  types:
+  - container
+  variants:
+  - default
+  releases:
+  - '10'
+  content: |
+    [connection]
+    id=eth0
+    type=ethernet
+    interface-name=eth0
+    autoconnect=true
+
+    [ipv4]
+    method=auto
+
+    [ipv6]
+    method=auto
 - name: hostname
   path: /etc/hostname
   generator: hostname

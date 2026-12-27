@@ -83,6 +83,29 @@ def normalize_el10(path):
         additional = dict(entry, releases=['10'], action=entry['action'].replace('dhcp=dhclient','dhcp=internal'))
         if additional not in document['actions']:
             document['actions'].append(additional)
+    if path.stem in ('almalinux', 'rockylinux'):
+        # EL10 NetworkManager only reads keyfiles. In some LXD guests it
+        # discovers the veth without synthesizing a wired connection, so the
+        # old ifcfg-eth0 template never starts DHCP. Leave cloud-init and VM
+        # interfaces entirely under the consumer's control.
+        target = '/etc/NetworkManager/system-connections/ocv-eth0.nmconnection'
+        files = document.setdefault('files', [])
+        profile = {'path': target, 'generator': 'dump', 'mode': '0600',
+                   'types': ['container'], 'variants': ['default'], 'releases': ['10'],
+                   'content': """[connection]
+id=eth0
+type=ethernet
+interface-name=eth0
+autoconnect=true
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+"""}
+        files[:] = [entry for entry in files if entry.get('path') != target]
+        files.insert(0, profile)
     path.write_text(serialize(document))
 
 

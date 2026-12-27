@@ -153,6 +153,32 @@ class ImageSourceRefreshTests(unittest.TestCase):
         hooks.normalize_el10(path)
         self.assertEqual(path.read_bytes(), normalized)
 
+    def test_default_el10_container_gets_a_private_networkmanager_keyfile(self):
+        import configparser
+        for distro in ('almalinux', 'rockylinux', 'oracle'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                path.write_text(DEFINITION)
+                hooks.normalize_el10(path)
+                snapshot = path.read_bytes()
+                hooks.normalize_el10(path)
+                self.assertEqual(path.read_bytes(), snapshot)
+                profiles = [entry for entry in verify(path.read_text()).get('files', [])
+                            if entry.get('path', '').endswith('ocv-eth0.nmconnection')]
+                if distro == 'oracle':
+                    self.assertFalse(profiles)
+                    continue
+                self.assertEqual(len(profiles), 1)
+                entry = profiles[0]
+                self.assertEqual((entry['types'], entry['variants'], entry['releases'], entry['mode']),
+                                 (['container'], ['default'], ['10'], '0600'))
+                config = configparser.ConfigParser()
+                config.read_string(entry['content'])
+                self.assertEqual(config['connection']['interface-name'], 'eth0')
+                self.assertTrue(config.getboolean('connection', 'autoconnect'))
+                self.assertEqual(config['ipv4']['method'], 'auto')
+                self.assertEqual(config['ipv6']['method'], 'auto')
+
     def test_el10_dhclient_normalization_covers_rocky_and_oracle_defaults(self):
         rocky = self.root / 'images_yaml/rockylinux.yaml'
         rocky_actions = chr(10).join([
