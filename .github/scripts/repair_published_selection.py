@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build an exact, bounded repair matrix for retained container releases."""
+"""Build an exact, bounded repair matrix for retained container and VM releases."""
 import json
 import os
 import re
 
 from published_image_suite import published
 from release_assets import Publisher
+from repair_vm_archive import SUPPORTED as VM_NAME
 
 
 NAME = re.compile(r'([A-Za-z0-9]+)_[A-Za-z0-9.-]+_([A-Za-z0-9.-]+)_'
@@ -16,28 +17,30 @@ ARCHITECTURES = ['amd64', 'arm64']
 def select(assets, image, distro='all', architecture='all', exact_release=''):
     names = image.split()
     if not 1 <= len(names) <= 32 or len(set(names)) != len(names):
-        raise ValueError('Specify between 1 and 32 distinct published container filenames')
+        raise ValueError('Specify between 1 and 32 distinct published image filenames')
     rows = {}
     for filename in names:
-        match = NAME.fullmatch(filename)
+        vm = VM_NAME.fullmatch(filename)
+        kind = 'vm' if vm else 'container'
+        match = NAME.fullmatch(filename.removesuffix('_kvm.zip') + '.zip' if vm else filename)
         if not match:
-            raise ValueError('Expected an exact published container filename')
+            raise ValueError('Expected a container or supported retained VM filename')
         name, release, raw_arch, _ = match.groups()
         arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(raw_arch, raw_arch)
         if (arch not in ARCHITECTURES or distro not in ('all', name)
                 or architecture not in ('all', arch) or exact_release not in ('', release)):
             raise ValueError('Image does not match repository or requested distribution, release or architecture')
         matches = [asset for asset in assets if asset['name'] == filename]
-        if (len(matches) != 1 or matches[0].get('tag') != name
+        if (len(matches) != 1 or matches[0].get('tag') != ('kvm_images' if vm else name)
                 or matches[0].get('state') != 'uploaded' or not matches[0].get('size')):
             raise ValueError('Expected complete published image in its distribution release')
         # Keep variants sharing a publication lock in the same job. Otherwise
         # GitHub cancels pending jobs when multiple jobs use the same group.
-        key = (name, release, arch)
+        key = (name, release, arch, kind)
         if key in rows:
             rows[key]['image'] += ' ' + filename
         else:
-            rows[key] = {'distro': name, 'release': release, 'arch': arch, 'kind': 'container',
+            rows[key] = {'distro': name, 'release': release, 'arch': arch, 'kind': kind,
                          'runner': 'ubuntu-24.04-arm' if arch == 'arm64' else 'ubuntu-24.04',
                          'image': filename}
     return {'include': list(rows.values())}

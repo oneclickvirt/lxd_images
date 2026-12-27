@@ -1,4 +1,4 @@
-name: Replace inherited SSH identities in published container images
+name: Repair SSH identities and retained VM boot files
 'on':
   workflow_dispatch:
     inputs:
@@ -16,7 +16,7 @@ name: Replace inherited SSH identities in published container images
         options: [all, amd64, arm64]
         default: all
       image:
-        description: Exact published container filenames separated by spaces, including retained releases (optional)
+        description: Exact container or retained VM filenames separated by spaces (empty selects current containers)
         type: string
         default: ''
 permissions:
@@ -69,6 +69,8 @@ jobs:
       CI_IMAGE_RELEASES: ${{ matrix.release }}
       DISTRO: ${{ matrix.distro }}
       ARCH: ${{ matrix.arch }}
+      KIND: ${{ matrix.kind }}
+      TAG: ${{ matrix.kind == 'vm' && 'kvm_images' || matrix.distro }}
       SELECTED_IMAGE: ${{ matrix.image }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,7 +79,12 @@ jobs:
     - name: Prepare disposable hosted consumer
       run: |
         bash .github/scripts/prepare_hosted_runtime.sh lxd
-        sudo apt-get install -y --no-install-recommends squashfs-tools bubblewrap libarchive-tools
+        source .github/scripts/ci_network.sh
+        if [[ "$KIND" == vm ]]; then
+          ci_retry sudo apt-get install -y --no-install-recommends python3-guestfs
+        else
+          ci_retry sudo apt-get install -y --no-install-recommends squashfs-tools bubblewrap libarchive-tools
+        fi
     - name: Download verified assets, remove inherited identities and test every variant
       env:
         GH_TOKEN: ${{ github.token }}
@@ -92,9 +99,14 @@ jobs:
         fi
         [[ ${#assets[@]} -gt 0 ]]
         for file in "${assets[@]}"; do
-          IMAGE="$file" TAG="$DISTRO" python3 .github/scripts/published_image_suite.py download
+          IMAGE="$file" python3 .github/scripts/published_image_suite.py download
         done
-        sudo python3 .github/scripts/repair_image_hostkeys.py "${assets[@]}"
+        unset GH_TOKEN GITHUB_TOKEN
+        if [[ "$KIND" == vm ]]; then
+          LIBGUESTFS_BACKEND=direct /usr/bin/python3 .github/scripts/repair_vm_archive.py --runtime lxd "${assets[@]}"
+        else
+          sudo python3 .github/scripts/repair_image_hostkeys.py "${assets[@]}"
+        fi
         python3 .github/scripts/verify_image_outputs.py "${assets[@]}"
         for file in "${assets[@]}"; do
           python3 .github/scripts/hosted_image_test.py --file "$file" --runtime lxd
@@ -107,5 +119,5 @@ jobs:
       run: |
         set -euo pipefail
         mapfile -t assets < "$RUNNER_TEMP/validated-images.txt"
-        python3 .github/scripts/release_assets.py "$DISTRO" "${assets[@]}"
+        python3 .github/scripts/release_assets.py "$TAG" "${assets[@]}"
         printf 'Repaired SSH identity and validated all selected variants before publication.\n' >> "$GITHUB_STEP_SUMMARY"

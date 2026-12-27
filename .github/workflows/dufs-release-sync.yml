@@ -10,7 +10,7 @@ name: Mirror image releases to Dufs
       - 'Multi-Distro Images Build'
       - 'Multi-Distro KVM Images Builder'
       - 'Hosted image build and boot validation'
-      - 'Replace inherited SSH identities in published container images'
+      - 'Repair SSH identities and retained VM boot files'
       - 'Build LXD Simplestreams'
     types: [completed]
   schedule:
