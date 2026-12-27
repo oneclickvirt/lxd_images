@@ -89,8 +89,11 @@ def vm_root_growth(document):
         match = re.search(r'/etc/systemd/system/((?:incus|lxd)-growpart)\.service', entry['action'])
         if not match or entry.get('types') != ['vm']:
             raise ValueError('VM root growth hook contract changed')
-        service = match[1]
-        entry['action'] = ('''#!/bin/sh
+        entry['action'] = growth_action(match[1])
+
+
+def growth_action(service):
+    return ('''#!/bin/sh
 set -eu
 # hosted-ubuntu-root-growth
 install -d /usr/local/sbin
@@ -352,6 +355,51 @@ done
     actions = document.setdefault('actions', [])
     if not any('hosted-suse-repository-https' in a['action'] for a in actions):
         actions.insert(0, hook)
+
+
+def kali_vm_compat(document):
+    """Build a bootable disk without changing the Kali container definition."""
+    files = document.setdefault('files', [])
+    for item in files:
+        if item.get('path') == '/etc/network/interfaces' and 'types' not in item:
+            item['types'] = ['container']
+    for item in [
+        {'generator': 'lxd-agent', 'name': 'lxd-agent', 'types': ['vm']},
+        {'generator': 'fstab', 'types': ['vm']},
+        {'path': '/etc/network/interfaces', 'generator': 'dump', 'types': ['vm'],
+         'content': 'auto lo\niface lo inet loopback\n\nauto enp5s0\niface enp5s0 inet dhcp\n'},
+        {'path': '/etc/default/grub.d/50-lxd.cfg', 'generator': 'dump', 'types': ['vm'],
+         'content': 'GRUB_TIMEOUT=0\nGRUB_RECORDFAIL_TIMEOUT=0\nGRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0 console=ttyAMA0"\n'},
+    ]:
+        if item not in files:
+            files.append(item)
+    packages = document.setdefault('packages', {}).setdefault('sets', [])
+    for arch in ['amd64', 'arm64']:
+        item = {'packages': ['grub-efi-' + arch, 'linux-image-' + arch, 'initramfs-tools', 'cloud-guest-utils'],
+                'action': 'install', 'types': ['vm'], 'architectures': [arch]}
+        if item not in packages:
+            packages.append(item)
+    actions = document.setdefault('actions', [])
+    actions[:] = [a for a in actions if '# hosted-kali-efi' not in a['action']]
+    # Install the removable loader. The target VM has fresh UEFI variables.
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': r'''#!/bin/sh
+set -eu
+# hosted-kali-efi
+case "$(dpkg --print-architecture)" in
+  amd64) target=x86_64; boot=BOOTX64.EFI ;;
+  arm64) target=arm64; boot=BOOTAA64.EFI ;;
+  *) exit 1 ;;
+esac
+case "${LXD_IMAGEBUILDER_ROOT_UUID}" in UUID=?*) ;; *) exit 1 ;; esac
+grub-install --target="$target-efi" --no-nvram --removable
+test -s "/boot/efi/EFI/BOOT/$boot"
+update-grub
+sed -i "s#root=[^ ]*#root=${LXD_IMAGEBUILDER_ROOT_UUID}#g" /boot/grub/grub.cfg
+grep -Fq "root=${LXD_IMAGEBUILDER_ROOT_UUID}" /boot/grub/grub.cfg
+systemctl enable networking.service
+'''})
+    actions[:] = [a for a in actions if 'lxd-growpart.service' not in a['action']]
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': growth_action('lxd-growpart')})
 
 
 def normalize(root):
@@ -683,6 +731,8 @@ done
             vm_storage_drivers(document)
         if path.stem == 'rockylinux':
             rocky_download_budget(document)
+        if path.stem == 'kali':
+            kali_vm_compat(document)
         if path.stem == 'debian':
             vm_root_growth(document)
         if path.stem == 'ubuntu':

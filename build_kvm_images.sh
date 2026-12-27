@@ -16,7 +16,7 @@ if [ "$is_build_image" == true ]; then
     ls
 fi
 
-if [[ "$run_funct" == "kali" || "$run_funct" == "oracle" ]]; then
+if [[ "$run_funct" == "oracle" ]]; then
     echo "${run_funct}.yaml lacks complete VM boot support." >&2
     exit 1
 fi
@@ -91,7 +91,7 @@ get_versions() {
 
 requires_secureboot_disabled() {
     case "$run_funct" in
-        alpine|archlinux|centos|fedora|gentoo|opensuse|openeuler|openwrt|rockylinux)
+        alpine|archlinux|centos|fedora|gentoo|kali|opensuse|openeuler|openwrt|rockylinux)
             return 0
             ;;
         *)
