@@ -16,10 +16,6 @@ if [ "$is_build_image" == true ]; then
     ls
 fi
 
-if [[ "$run_funct" == "oracle" ]]; then
-    echo "${run_funct}.yaml lacks complete VM boot support." >&2
-    exit 1
-fi
 
 # 检查并安装依赖工具
 if [ "$is_build_image" == true ] && command -v apt-get >/dev/null 2>&1; then
@@ -91,7 +87,7 @@ get_versions() {
 
 requires_secureboot_disabled() {
     case "$run_funct" in
-        alpine|archlinux|centos|fedora|gentoo|kali|opensuse|openeuler|openwrt|rockylinux)
+        alpine|archlinux|centos|fedora|gentoo|kali|opensuse|openeuler|openwrt|oracle|rockylinux)
             return 0
             ;;
         *)

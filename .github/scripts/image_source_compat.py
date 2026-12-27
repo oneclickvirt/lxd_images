@@ -402,6 +402,90 @@ systemctl enable networking.service
     actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': growth_action('lxd-growpart')})
 
 
+def oracle_vm_compat(document):
+    """Supply the disk, initramfs, firmware loader and agent missing from the ISO rootfs."""
+    files = document.setdefault('files', [])
+    for item in files:
+        if item.get('path') in ('/etc/fstab', '/etc/sysconfig/network-scripts/ifcfg-eth0') and not item.get('types'):
+            item['types'] = ['container']
+    for item in [{'generator': 'fstab', 'types': ['vm']},
+                 {'generator': 'lxd-agent', 'types': ['vm']}]:
+        if item not in files:
+            files.append(item)
+    sets = document.setdefault('packages', {}).setdefault('sets', [])
+    for packages, arch in [
+        (['dracut', 'grub2-tools', 'NetworkManager', 'cloud-utils-growpart', 'e2fsprogs'], None),
+        (['grub2-efi-x64', 'kernel'], 'x86_64'),
+        (['grub2-efi-aa64', 'kernel-uek'], 'aarch64'),
+    ]:
+        item = {'packages': packages, 'action': 'install', 'types': ['vm']}
+        if arch:
+            item['architectures'] = [arch]
+        if not any({k: v for k, v in old.items() if k != 'flags'} == item for old in sets):
+            sets.append(item)
+    actions = document.setdefault('actions', [])
+    for entry in actions:
+        if '# Disable SELinux' in entry['action'] and not entry.get('types'):
+            entry['types'] = ['container']
+    actions[:] = [item for item in actions if '# hosted-oracle-efi' not in item['action']]
+    actions.append({'trigger': 'post-files', 'types': ['vm'], 'action': r'''#!/bin/sh
+set -eu
+# hosted-oracle-efi
+case "$(uname -m)" in
+  x86_64) suffix=x64 ;;
+  aarch64) suffix=aa64 ;;
+  *) exit 1 ;;
+esac
+root=${LXD_IMAGEBUILDER_ROOT_UUID}
+case "$root" in UUID=?*) uuid=${root#UUID=} ;; *) exit 1 ;; esac
+case "$uuid" in *[!A-Fa-f0-9-]*) exit 1 ;; esac
+version=$(find /lib/modules/ -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)
+test -n "$version"
+if [ ! -s "/boot/vmlinuz-$version" ]; then
+  cp "/lib/modules/$version/vmlinuz" "/boot/vmlinuz-$version"
+fi
+dracut --force --no-hostonly --add-drivers "virtio_pci virtio_blk virtio_scsi virtio_net" "/boot/initramfs-$version.img" "$version"
+test -s "/boot/initramfs-$version.img"
+efi=/boot/efi/EFI
+loader=$(find "$efi" -iname "grub$suffix.efi" -type f -print -quit)
+test -s "$loader"
+mkdir -p "$efi/BOOT" /boot/grub2
+cp "$loader" "$efi/BOOT/BOOT$(echo "$suffix" | tr 'a-z' 'A-Z').EFI"
+# The removable loader must work even with an empty firmware variable store.
+# The distro can subsequently replace /boot/grub2/grub.cfg on kernel updates.
+cat > /boot/grub2/grub.cfg <<EOF
+set timeout=0
+menuentry 'Oracle Linux' {
+    search --no-floppy --fs-uuid --set=root $uuid
+    linux /boot/vmlinuz-$version root=$root ro console=tty1 console=ttyS0 console=ttyAMA0
+    initrd /boot/initramfs-$version.img
+}
+EOF
+for vendor in BOOT redhat oracle "$(basename "$(dirname "$loader")")"; do
+  mkdir -p "$efi/$vendor"
+  cat > "$efi/$vendor/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root $uuid
+set prefix=(\$root)/boot/grub2
+configfile \$prefix/grub.cfg
+EOF
+done
+mkdir -p /etc/NetworkManager/system-connections
+profile=/etc/NetworkManager/system-connections/ocv-guest.nmconnection
+cat > "$profile" <<'EOF'
+[connection]
+id=ocv-guest
+type=ethernet
+autoconnect=true
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+EOF
+chmod 600 "$profile"
+systemctl enable NetworkManager.service
+'''})
+
+
 def normalize(root):
     path = root / 'images_yaml/debian.yaml'
     document = verify(path.read_text())
@@ -733,6 +817,8 @@ done
             rocky_download_budget(document)
         if path.stem == 'kali':
             kali_vm_compat(document)
+        if path.stem == 'oracle':
+            oracle_vm_compat(document)
         if path.stem == 'debian':
             vm_root_growth(document)
         if path.stem == 'ubuntu':
