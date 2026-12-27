@@ -388,6 +388,13 @@ packages:
     action: install
     types:
     - vm
+  - packages:
+    - systemd-udev
+    action: install
+    types:
+    - container
+    releases:
+    - '10'
 actions:
 - trigger: post-unpack
   action: |-

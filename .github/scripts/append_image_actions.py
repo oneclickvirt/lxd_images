@@ -57,7 +57,7 @@ def normalize_oracle(path):
 def normalize_el10(path):
     """EL10 removed dhclient; retain DHCP through NetworkManager's own client."""
     document = verify(path.read_text())
-    sets = document.get('packages', {}).get('sets', [])
+    sets = document.setdefault('packages', {}).setdefault('sets', [])
     for entry in list(sets):
         releases = [str(r) for r in entry.get('releases', [])]
         if 'dhclient' in entry.get('packages', []) and ('10' in releases or not releases):
@@ -84,6 +84,15 @@ def normalize_el10(path):
         if additional not in document['actions']:
             document['actions'].append(additional)
     if path.stem in ('almalinux', 'rockylinux'):
+        # NetworkManager 1.58 refuses to manage an uninitialized veth (reason
+        # 71). A keyfile alone cannot activate it without systemd-udevd.
+        if not any(item.get('action') == 'install' and 'systemd-udev' in item['packages']
+                   and (not item.get('types') or 'container' in item['types'])
+                   and (not item.get('releases') or '10' in map(str, item['releases']))
+                   and not item.get('variants') and not item.get('architectures')
+                   for item in sets):
+            sets.append({'packages': ['systemd-udev'], 'action': 'install',
+                         'types': ['container'], 'releases': ['10']})
         # EL10 NetworkManager only reads keyfiles. In some LXD guests it
         # discovers the veth without synthesizing a wired connection, so the
         # old ifcfg-eth0 template never starts DHCP. Leave cloud-init and VM

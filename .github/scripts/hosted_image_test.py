@@ -166,6 +166,10 @@ for directory in /etc/systemd/network /run/systemd/network; do
   done
 done
 if command -v ip >/dev/null 2>&1; then ip -brief address; ip route; fi
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli -f GENERAL.DEVICE,GENERAL.STATE,GENERAL.REASON,IP4.ADDRESS,IP4.DNS device show
+  systemctl is-active systemd-udevd.service
+fi
 """
     for title, command in [
         ('instance', prefix+['info', name, '--show-log']),

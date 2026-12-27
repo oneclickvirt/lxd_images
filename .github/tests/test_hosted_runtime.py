@@ -302,6 +302,8 @@ class NativeStartupDiagnosticsTests(unittest.TestCase):
         self.assertNotIn('ssh_host_',command)
         network_command=execute.call_args_list[2].args[0][-1]
         self.assertIn('networkctl --no-pager --full status --all',network_command)
+        self.assertIn('GENERAL.REASON', network_command)
+        self.assertIn('systemd-udevd.service', network_command)
         self.assertIn('journalctl --no-pager -b -n 60 -u systemd-networkd',network_command)
 
     def test_readiness_diagnostic_error_does_not_interrupt_the_original_failure_path(self):

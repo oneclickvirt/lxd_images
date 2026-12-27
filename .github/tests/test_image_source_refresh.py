@@ -153,6 +153,24 @@ class ImageSourceRefreshTests(unittest.TestCase):
         hooks.normalize_el10(path)
         self.assertEqual(path.read_bytes(), normalized)
 
+    def test_el10_veth_needs_udev_before_networkmanager_can_start_dhcp(self):
+        for distro in ('almalinux', 'rockylinux'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n    types: [vm]\n')
+                hooks.normalize_el10(path)
+                snapshot = path.read_bytes()
+                hooks.normalize_el10(path)
+                self.assertEqual(path.read_bytes(), snapshot)
+                for recipe in (path, SCRIPTS.parents[1] / 'images_yaml' / path.name):
+                    sets = verify(recipe.read_text())['packages']['sets']
+                    matches = [s for s in sets if 'systemd-udev' in s['packages'] and s.get('types') == ['container']]
+                    self.assertEqual(matches, [{'action': 'install', 'packages': ['systemd-udev'],
+                                                'types': ['container'], 'releases': ['10']}])
+                path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n')
+                hooks.normalize_el10(path)
+                self.assertEqual(len(verify(path.read_text())['packages']['sets']), 1)
+
     def test_default_el10_container_gets_a_private_networkmanager_keyfile(self):
         import configparser
         for distro in ('almalinux', 'rockylinux', 'oracle'):

@@ -370,6 +370,13 @@ packages:
     - --setopt=minrate=262144
     - --setopt=timeout=30
     - --setopt=retries=3
+  - packages:
+    - systemd-udev
+    action: install
+    types:
+    - container
+    releases:
+    - '10'
 actions:
 - trigger: post-unpack
   action: |-
