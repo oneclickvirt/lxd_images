@@ -25,7 +25,7 @@ class RetainedVMTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select([bad], bad['name'])
 
-    def test_bionic_cloud_starts_networkd_without_overriding_masks_or_netplan(self):
+    def test_bionic_cloud_and_default_start_networkd_without_overriding_explicit_manager(self):
         from repair_vm_archive import enable_bionic_networkd
         from unittest.mock import Mock
         unit = 'systemd-networkd.service'
@@ -42,9 +42,17 @@ class RetainedVMTests(unittest.TestCase):
             guest.is_symlink.side_effect = lambda p: p == path
             enable_bionic_networkd(guest)
         guest.is_symlink.side_effect = None
-        guest.glob_expand.return_value = ['/etc/netplan/custom.yaml']
+        guest.is_symlink.side_effect = None
+        guest.exists.side_effect = None
+        guest.glob_expand.return_value = ['/etc/netplan/10-lxc.yaml']
+        guest.is_file.return_value = True
+        guest.read_file.return_value = b'network:\n  version: 2\n  ethernets:\n    enp5s0:\n      dhcp4: true\n'
         enable_bionic_networkd(guest)
-        guest.glob_expand.return_value = []
+        guest.ln_s.assert_called_once_with(target, link)
+        guest.ln_s.reset_mock()
+        guest.read_file.return_value = b'network:\n  version: 2\n  renderer: NetworkManager\n'
+        enable_bionic_networkd(guest)
+        guest.read_file.return_value = b'network:\n  version: 2\n'
         guest.is_file.return_value = False
         with self.assertRaises(ValueError):
             enable_bionic_networkd(guest)

@@ -130,11 +130,16 @@ def enable_bionic_networkd(guest):
     unit = 'systemd-networkd.service'
     base = '/etc/systemd/system/'
     link = base + 'multi-user.target.wants/' + unit
-    # Do not override an administrator unit, mask, existing renderer or network config.
+    # Preserve masks, local overrides and an explicit NetworkManager renderer.
     if any(guest.is_symlink(p) or guest.exists(p) for p in (link, base + unit)):
         return
-    if any(guest.glob_expand(prefix + '/netplan/*.yaml') for prefix in ('/etc', '/lib', '/usr/lib')):
-        return
+    configs = [p for prefix in ('/etc', '/lib', '/usr/lib')
+               for p in guest.glob_expand(prefix + '/netplan/*.yaml')]
+    for path in configs:
+        if guest.is_file(path, followsymlinks=True):
+            content = guest.read_file(path).decode(errors='replace')
+            if re.search(r'^\s*renderer:\s*NetworkManager\b', content, re.M):
+                return
     vendor = '/lib/systemd/system/' + unit
     if not all(guest.is_file(p, followsymlinks=True) for p in
                (vendor, '/lib/systemd/system-generators/netplan', '/lib/systemd/systemd-networkd')):
