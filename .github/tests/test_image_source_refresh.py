@@ -215,6 +215,26 @@ class ImageSourceRefreshTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
 
+    def test_suse_leap_161_and_tumbleweed_network_refresh(self):
+        from image_source_compat import opensuse_network
+        original = verify((SCRIPTS.parents[1] / 'images_yaml/opensuse.yaml').read_text())
+        original['actions'] = [entry for entry in original['actions'] if 'enable wicked.service' not in entry['action']]
+        entries = original['files'] + original['packages']['sets'] + original['actions']
+        for entry in entries:
+            if '16.0' in map(str, entry.get('releases', [])):
+                entry['releases'] = [r for r in entry['releases'] if str(r) != '16.1']
+        opensuse_network(original)
+        dhcp = next(e for e in entries if e.get('name') == 'eth0.network')
+        resolver = next(e for e in entries if 'stub-resolv.conf' in e.get('action', ''))
+        dracut = next(e for e in entries if 'dracut' in e.get('packages', []))
+        for entry in (dhcp, resolver, dracut):
+            self.assertIn('16.1', map(str, entry['releases']))
+        self.assertNotIn('cloud', dhcp['variants'])
+        self.assertEqual([a['releases'] for a in original['actions'] if 'enable wicked.service' in a['action']], [['tumbleweed']])
+        before = hooks.serialize(original)
+        opensuse_network(original)
+        self.assertEqual(before, hooks.serialize(original))
+
     def test_suse_dns_template_target_and_vendor_ssh_defaults_survive_refresh(self):
         import image_source_compat
         path = self.root / 'images_yaml/opensuse.yaml'

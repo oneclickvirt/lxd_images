@@ -123,6 +123,7 @@ files:
   - container
   releases:
   - 16.0
+  - 16.1
   variants:
   - default
   - desktop
@@ -305,6 +306,7 @@ packages:
     releases:
     - tumbleweed
     - 16.0
+    - 16.1
   - packages:
     - libdevmapper1_03
     action: install
@@ -322,6 +324,7 @@ packages:
     releases:
     - tumbleweed
     - 16.0
+    - 16.1
     action: install
   - packages:
     - cloud-init
@@ -369,6 +372,13 @@ packages:
     - ca-certificates
     action: install
 actions:
+- trigger: post-packages
+  action: |
+    #!/bin/sh
+    set -eu
+    systemctl enable wicked.service
+  releases:
+  - tumbleweed
 - trigger: post-unpack
   action: |-
     #!/bin/sh
@@ -441,6 +451,7 @@ actions:
     ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
   releases:
   - 16.0
+  - 16.1
 - trigger: post-packages
   action: |-
     #!/bin/sh

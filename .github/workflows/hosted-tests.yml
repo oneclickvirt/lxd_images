@@ -60,11 +60,12 @@ jobs:
   test:
     needs: catalog
     if: needs.catalog.outputs.count != '0'
+    name: Test batch starting with ${{ matrix.first }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 150
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,16 +73,9 @@ jobs:
       env:
         KIND: ${{ inputs.kind || 'container' }}
       run: bash .github/scripts/prepare_hosted_runtime.sh lxd
-    - name: Download verified published asset
-      env:
-        GH_TOKEN: ${{ github.token }}
-        IMAGE: ${{ matrix.image }}
-        TAG: ${{ matrix.tag }}
-      run: python3 .github/scripts/published_image_suite.py download
     - name: Validate guest boot, SSH, network and restart
       env:
-        IMAGE: ${{ matrix.image }}
-      run: python3 .github/scripts/hosted_image_test.py --file "$IMAGE" --runtime
-        lxd
+        ASSETS: ${{ toJSON(matrix.assets) }}
+      run: python3 .github/scripts/published_image_suite.py validate-batch
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'

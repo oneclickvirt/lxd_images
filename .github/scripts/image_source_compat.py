@@ -324,6 +324,26 @@ fi
         actions.append(hook)
 
 
+def opensuse_network(document):
+    """Apply Leap's networkd policy to both 16.x releases after upstream sync."""
+    actions = document.setdefault('actions', [])
+    for entry in (document.get('files', []) + document.get('packages', {}).get('sets', []) + actions):
+        releases = entry.get('releases', [])
+        versions = {str(version) for version in releases}
+        if '16.0' not in versions or '16.1' in versions:
+            continue
+        if (entry.get('name') in ('eth0.network', 'enp5s0.network')
+                or '/run/systemd/resolve/' in entry.get('action', '')
+                or {'dracut', 'net-tools'}.intersection(entry.get('packages', []))):
+            releases.append(16.1 if 16.0 in releases else '16.1')
+    # Tumbleweed's LXC base now ships wicked disabled. Cloud-init still owns
+    # its own network rendering; only the service enablement is shared.
+    if not any('systemctl enable wicked.service' in entry['action'] for entry in actions):
+        actions.insert(0, {'trigger': 'post-packages', 'action':
+                        '#!/bin/sh\nset -eu\nsystemctl enable wicked.service\n',
+                        'releases': ['tumbleweed']})
+
+
 def normalize(root):
     path = root / 'images_yaml/debian.yaml'
     document = verify(path.read_text())
@@ -515,6 +535,7 @@ kernel_path=$(find /boot -name "vmlinuz-${kver}" || true)"""
 
     path = root / 'images_yaml/opensuse.yaml'
     document = verify(path.read_text())
+    opensuse_network(document)
     # Upstream removed vim-minimal, so legacy text insertion no longer adds
     # the default variant's SSH server or certificate-verifying HTTP client.
     sets = document.setdefault('packages', {}).setdefault('sets', [])
