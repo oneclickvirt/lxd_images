@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repair public container archives without changing application/package files."""
+"""Repair SSH startup and remove inherited identities from container archives."""
 import argparse
 import io
 import lzma
@@ -11,7 +11,8 @@ import tarfile
 import tempfile
 import zipfile
 
-from image_ssh_identity import KEY_PATH, runtime_files
+from repair_leap import install_ssh
+from image_ssh_identity import FEDORA_POLICY, FEDORA_PRESET, KEY_PATH, runtime_files
 
 
 def member_name(name):
@@ -89,7 +90,13 @@ def repair_directory(root):
                     raise ValueError('Unexpected directory in place of a host key')
                 path.unlink()
                 removed += 1
-    for name, content in runtime_files(names).items():
+    additions = runtime_files(names)
+    if guest_path(root, 'etc/fedora-release').is_file() and 'usr/lib/systemd/system/sshd.service' in names:
+        additions[FEDORA_PRESET] = FEDORA_POLICY
+        socket = guest_path(root, 'etc/systemd/system/sockets.target.wants/sshd.socket')
+        if socket.is_symlink():
+            socket.unlink()
+    for name, content in additions.items():
         path = guest_path(root, name)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink():
@@ -102,13 +109,17 @@ def repair_directory(root):
 def repair_zip(path, target):
     with tempfile.TemporaryDirectory(prefix='image-hostkeys-') as temporary, zipfile.ZipFile(path) as source:
         root = Path(temporary)
-        members = {member_name(i.filename): i for i in source.infolist() if not i.is_dir()}
+        entries = [i for i in source.infolist() if not i.is_dir()]
+        if len(entries) != 2:
+            raise ValueError('Expected exactly two native container files')
+        members = {member_name(i.filename): i for i in entries}
         if len(members) != 2 or 'rootfs.squashfs' not in members or not any(n in members for n in ('incus.tar.xz', 'lxd.tar.xz')):
             raise ValueError('Expected one native container metadata/rootfs pair')
         squashfs = root / 'original.squashfs'
         with source.open(members['rootfs.squashfs']) as input_file, squashfs.open('wb') as output:
             shutil.copyfileobj(input_file, output)
         subprocess.run(['unsquashfs', '-no-progress', '-d', str(root / 'rootfs'), str(squashfs)], check=True, timeout=300)
+        install_ssh(root / 'rootfs', path.name)
         removed = repair_directory(root / 'rootfs')
         rebuilt = root / 'rebuilt.squashfs'
         subprocess.run(['mksquashfs', str(root / 'rootfs'), str(rebuilt), '-noappend', '-no-progress',

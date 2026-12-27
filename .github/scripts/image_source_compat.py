@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 from append_image_actions import serialize, normalize_el_boot
 from verify_image_definitions import verify
-from image_ssh_identity import BUILD_HOOK
+from image_ssh_identity import BUILD_HOOK, FEDORA_POLICY, FEDORA_PRESET
 
 NATIVE_IMAGE_ARCHIVES = True
 
@@ -150,6 +150,15 @@ systemctl enable systemd-networkd.service
             break
     else:
         actions.append(network)
+
+
+def fedora_container_ssh(document):
+    """Use the packaged SSH daemon consistently across Fedora first boot."""
+    files = document.setdefault('files', [])
+    path = '/' + FEDORA_PRESET
+    files[:] = [entry for entry in files if entry.get('path') != path]
+    files.append({'path': path, 'generator': 'dump', 'types': ['container'],
+                  'content': FEDORA_POLICY})
 
 
 def rpm_vm_compat(document, distro):
@@ -682,6 +691,8 @@ done
                 document['actions'].append(kernel_hook)
         if path.stem in ('almalinux', 'centos', 'rockylinux', 'fedora'):
             rpm_vm_compat(document, path.stem)
+        if path.stem == 'fedora':
+            fedora_container_ssh(document)
         if path.stem in ('openeuler', 'opensuse'):
             vm_storage_drivers(document)
         if path.stem == 'rockylinux':
