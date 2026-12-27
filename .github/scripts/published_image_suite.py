@@ -8,6 +8,7 @@ import re
 import subprocess
 from release_assets import Publisher
 from image_catalog import automatic_matrix
+from batched_image_tests import batch_matrix, validate_batch
 
 
 def published(publisher):
@@ -44,9 +45,8 @@ def matrix(assets,repo,scope,kind):
                 if not re.fullmatch(r'debian(12|13)\.qcow2',name):continue
             elif not re.search(r'^(debian_(12_bookworm|13_trixie)|alpine_3\.24_3\.24)_',name):continue
             elif re.search(r'_cloud(?:_kvm)?\.',name):continue
-        rows.append({'image':name,'tag':asset['tag'],'arch':arch,'runner':'ubuntu-24.04-arm' if arch=='arm64' else 'ubuntu-24.04'})
+        rows.append({'image':name,'tag':asset['tag'],'size':asset['size'],'digest':asset.get('digest'),'arch':arch,'runner':'ubuntu-24.04-arm' if arch=='arm64' else 'ubuntu-24.04'})
     if not rows:raise ValueError('no published images selected')
-    if len(rows)>256:raise ValueError('suite exceeds GitHub matrix limit; select a smaller catalog')
     return {'include':rows}
 
 
@@ -70,9 +70,13 @@ def automatic_published_matrix(value, policy, kind):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download'])
+    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download','validate-batch'])
     parser.add_argument('--scope',choices=['smoke','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
     args=parser.parse_args();repo=os.environ['GITHUB_REPOSITORY']
+    if args.command == 'validate-batch':
+        runtime = 'lxd' if repo.endswith('/lxd_images') else 'incus'
+        validate_batch(json.loads(os.environ['ASSETS']), repo, runtime, Publisher)
+        return
     publisher=Publisher(repo,os.environ['GH_TOKEN'])
     if args.command=='matrix':
         assets=published(publisher)
@@ -89,6 +93,7 @@ def main():
             if os.environ.get('GITHUB_STEP_SUMMARY'):
                 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
                     print(message, file=stream)
+        value=batch_matrix(value)
         encoded=json.dumps(value,separators=(',',':'))
         with open(os.environ['GITHUB_OUTPUT'],'a') as stream:
             print('matrix='+encoded,file=stream)

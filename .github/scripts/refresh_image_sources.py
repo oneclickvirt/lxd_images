@@ -215,6 +215,11 @@ def prepare(root, stage, repo, deadline):
         normalize_el10(stage / f"images_yaml/{distro}.yaml")
     normalize_el_boot(stage / "images_yaml/almalinux.yaml")
     normalize(stage)
+    # The isolated stage starts without a catalog. Carry the checked-in
+    # manual selections into it before refreshing the upstream release axes.
+    previous = root / ".github/image-catalog.json"
+    if previous.is_file():
+        shutil.copy2(previous, stage / ".github/image-catalog.json")
     refresh_catalog(stage, source_commit, deadline)
     validate(stage / "images_yaml")
     indexes = release_indexes(repo, deadline)

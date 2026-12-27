@@ -1,0 +1,127 @@
+"""Run the archive and selection logic against small disposable fixtures."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from image_ssh_identity import FEDORA_PRESET, FEDORA_POLICY
+from repair_image_hostkeys import repair_directory
+from repair_leap import install_ssh, resolver_mountpoint
+from repair_published_selection import select
+
+
+class RetainedRepairTests(unittest.TestCase):
+    def test_group_variants_only_within_the_same_publication_lock(self):
+        names = ['fedora_40_40_x86_64_cloud.zip', 'fedora_40_40_x86_64_default.zip',
+                 'fedora_37_37_x86_64_cloud.zip']
+        assets = [dict(name=n, state='uploaded', tag='fedora', size=10) for n in names]
+        rows = select(assets, ' '.join(names))['include']
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['image'], ' '.join(names[:2]))
+        self.assertEqual(rows[0]['runner'], 'ubuntu-24.04')
+        self.assertEqual(rows[1]['image'], names[-1])
+        for invalid in ('', '../' + names[0], names[0] + ';id', names[0].replace('.zip', '_kvm.zip'),
+                        names[0] + ' ' + names[0], names[0].replace('.zip', '.tar.xz')):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                select([dict(assets[0], name=invalid)], invalid)
+        for extra in (dict(distro='debian'), dict(architecture='arm64'), dict(exact_release='99')):
+            with self.assertRaises(ValueError):
+                select(assets, names[0], **extra)
+        for items in ([], [dict(assets[0], tag='processed')], [assets[0]] * 2,
+                      [dict(assets[0], size=0)], [dict(assets[0], state='new')]):
+            with self.assertRaises(ValueError):
+                select(items, names[0])
+
+    def test_resolver_restored_after_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'image'
+            resolver = root / 'etc/resolv.conf'
+            resolver.parent.mkdir(parents=True)
+            for original in ('missing', 'empty', 'regular', 'link'):
+                for fail in (True, False):
+                    with self.subTest(original=original, fail=fail):
+                        if original == 'link':
+                            resolver.symlink_to('/var/run/netconfig/resolv.conf')
+                        elif original != 'missing':
+                            resolver.write_text('' if original == 'empty' else 'old dns')
+                            resolver.chmod(0o640)
+                        before = resolver.lstat() if original != 'missing' else None
+                        try:
+                            with resolver_mountpoint(root):
+                                self.assertFalse(resolver.is_symlink())
+                                self.assertEqual(resolver.read_bytes(), b'')
+                                if fail:
+                                    raise RuntimeError('package failed')
+                        except RuntimeError as error:
+                            self.assertTrue(fail)
+                            self.assertEqual(str(error), 'package failed')
+                        if original == 'missing':
+                            self.assertFalse(resolver.exists() or resolver.is_symlink())
+                        else:
+                            self.assertEqual(resolver.lstat().st_ino, before.st_ino)
+                            self.assertEqual(resolver.lstat().st_mode, before.st_mode)
+                            if original == 'link':
+                                self.assertEqual(str(resolver.readlink()), '/var/run/netconfig/resolv.conf')
+                            else:
+                                self.assertEqual(resolver.read_text(), '' if original == 'empty' else 'old dns')
+                            resolver.unlink()
+            resolver.parent.rmdir()
+            resolver.parent.symlink_to(tmp)
+            with self.assertRaises(ValueError), resolver_mountpoint(root):
+                self.fail('followed an external directory')
+
+    def test_leap_package_install_requires_exact_image_identity_and_signed_repository(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('repair_leap.subprocess.run') as run:
+            root = Path(tmp)
+            name = 'opensuse_15.6_15.6_x86_64_default.zip'
+            for ignored in (name.replace('15.6', '16.0'), name.replace('default', 'cloud'),
+                            name.replace('opensuse', 'fedora'), name.replace('.zip', '_kvm.zip')):
+                install_ssh(root, ignored)
+            release = root / 'usr/lib/os-release'
+            release.parent.mkdir(parents=True)
+            release.write_text('ID=opensuse-leap\nVERSION_ID=15.4\n')
+            with self.assertRaises(ValueError):
+                install_ssh(root, name)
+            run.assert_not_called()
+            release.write_text('ID="opensuse-leap"\nVERSION_ID="15.6"\n')
+
+            (root / 'etc').mkdir()
+
+            def inspect(command, **options):
+                index = command.index('/etc/resolv.conf')
+                self.assertEqual(command[index-1:index+2], ['--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf'])
+                self.assertTrue((root / 'etc/resolv.conf').is_file())
+                self.assertEqual(command[0], 'bwrap')
+                self.assertIn('--clearenv', command)
+                repo = Path(command[command.index('/etc/zypp/repos.d') - 1]) / 'oss.repo'
+                self.assertIn('baseurl=https://download.opensuse.org/distribution/leap/15.6/repo/oss/', repo.read_text())
+                self.assertIn('repo_gpgcheck=1\npkg_gpgcheck=1', repo.read_text())
+                self.assertIn('systemctl --root=/ enable sshd.service', command[-1])
+                self.assertTrue(options['check'])
+                self.assertNotIn('GH_TOKEN', options['env'])
+            run.side_effect = inspect
+            install_ssh(root, name)
+            run.assert_called_once()
+
+    def test_fedora_squashfs_root_removes_only_its_conflicting_socket(self):
+        for fedora in (False, True):
+            with self.subTest(fedora=fedora), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for name in ('usr/lib/systemd/system/sshd.service', 'usr/bin/ssh-keygen',
+                             'etc/ssh/ssh_host_ed25519_key', 'etc/cloud/cloud-init.disabled'):
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).touch()
+                if fedora:
+                    (root / 'etc/fedora-release').touch()
+                socket = root / 'etc/systemd/system/sockets.target.wants/sshd.socket'
+                socket.parent.mkdir(parents=True)
+                socket.symlink_to('/usr/lib/systemd/system/sshd.socket')
+                self.assertEqual(repair_directory(root), 1)
+                self.assertEqual(repair_directory(root), 0)
+                self.assertEqual(socket.is_symlink(), not fedora)
+                self.assertEqual((root / FEDORA_PRESET).exists(), fedora)
+                self.assertTrue((root / 'etc/cloud/cloud-init.disabled').is_file())
+                if fedora:
+                    self.assertEqual((root / FEDORA_PRESET).read_text(), FEDORA_POLICY)

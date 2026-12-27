@@ -31,10 +31,6 @@
       ],
       "releases": [
         {
-          "release": "3.21",
-          "version": "3.21"
-        },
-        {
           "release": "3.22",
           "version": "3.22"
         },
@@ -45,6 +41,10 @@
         {
           "release": "3.24",
           "version": "3.24"
+        },
+        {
+          "release": "3.25",
+          "version": "3.25"
         },
         {
           "release": "edge",
@@ -123,12 +123,12 @@
       ],
       "releases": [
         {
-          "release": "43",
-          "version": "43"
-        },
-        {
           "release": "44",
           "version": "44"
+        },
+        {
+          "release": "45",
+          "version": "45"
         }
       ],
       "variants": [
@@ -190,10 +190,20 @@
         "amd64",
         "arm64"
       ],
+      "manual_releases": [
+        {
+          "release": "15.6",
+          "version": "15.6"
+        }
+      ],
       "releases": [
         {
           "release": "16.0",
           "version": "16.0"
+        },
+        {
+          "release": "16.1",
+          "version": "16.1"
         },
         {
           "release": "tumbleweed",
@@ -302,5 +312,5 @@
     }
   },
   "schema": 1,
-  "source_commit": "ab02d20b4c517094c38277db332a2bd37c88e47d"
+  "source_commit": "f506065858ad4be5df3512952e5698734ed778a3"
 }

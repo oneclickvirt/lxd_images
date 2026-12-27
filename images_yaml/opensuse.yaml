@@ -123,6 +123,7 @@ files:
   - container
   releases:
   - 16.0
+  - 16.1
   variants:
   - default
   - desktop
@@ -274,6 +275,16 @@ files:
   content: |
     hostonly="no"
     add_drivers+=" virtio_scsi virtio_blk virtio_pci virtio_console sd_mod ext4 "
+- name: ifcfg-enp5s0
+  path: /etc/sysconfig/network/ifcfg-enp5s0
+  generator: dump
+  content: |-
+    STARTMODE='auto'
+    BOOTPROTO='dhcp'
+  types:
+  - vm
+  releases:
+  - '15.6'
 packages:
   manager: zypper
   update: true
@@ -305,6 +316,7 @@ packages:
     releases:
     - tumbleweed
     - 16.0
+    - 16.1
   - packages:
     - libdevmapper1_03
     action: install
@@ -322,6 +334,7 @@ packages:
     releases:
     - tumbleweed
     - 16.0
+    - 16.1
     action: install
   - packages:
     - cloud-init
@@ -369,6 +382,23 @@ packages:
     - ca-certificates
     action: install
 actions:
+- trigger: post-unpack
+  action: |
+    #!/bin/sh
+    set -eu
+    # hosted-suse-repository-https
+    for repo in /etc/zypp/repos.d/*.repo; do
+      [ -f "$repo" ] || continue
+      sed -i -E 's@http://(download|cdn)\.opensuse\.org/@https://\1.opensuse.org/@g' "$repo"
+    done
+- trigger: post-packages
+  action: |
+    #!/bin/sh
+    set -eu
+    systemctl enable wicked.service
+  releases:
+  - tumbleweed
+  - '15.6'
 - trigger: post-unpack
   action: |-
     #!/bin/sh
@@ -441,6 +471,7 @@ actions:
     ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
   releases:
   - 16.0
+  - 16.1
 - trigger: post-packages
   action: |-
     #!/bin/sh

@@ -153,6 +153,50 @@ class ImageSourceRefreshTests(unittest.TestCase):
         hooks.normalize_el10(path)
         self.assertEqual(path.read_bytes(), normalized)
 
+    def test_el10_veth_needs_udev_before_networkmanager_can_start_dhcp(self):
+        for distro in ('almalinux', 'rockylinux'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n    types: [vm]\n')
+                hooks.normalize_el10(path)
+                snapshot = path.read_bytes()
+                hooks.normalize_el10(path)
+                self.assertEqual(path.read_bytes(), snapshot)
+                for recipe in (path, SCRIPTS.parents[1] / 'images_yaml' / path.name):
+                    sets = verify(recipe.read_text())['packages']['sets']
+                    matches = [s for s in sets if 'systemd-udev' in s['packages'] and s.get('types') == ['container']]
+                    self.assertEqual(matches, [{'action': 'install', 'packages': ['systemd-udev'],
+                                                'types': ['container'], 'releases': ['10']}])
+                path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n')
+                hooks.normalize_el10(path)
+                self.assertEqual(len(verify(path.read_text())['packages']['sets']), 1)
+
+    def test_default_el10_container_gets_a_private_networkmanager_keyfile(self):
+        import configparser
+        for distro in ('almalinux', 'rockylinux', 'oracle'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                path.write_text(DEFINITION)
+                hooks.normalize_el10(path)
+                snapshot = path.read_bytes()
+                hooks.normalize_el10(path)
+                self.assertEqual(path.read_bytes(), snapshot)
+                profiles = [entry for entry in verify(path.read_text()).get('files', [])
+                            if entry.get('path', '').endswith('ocv-eth0.nmconnection')]
+                if distro == 'oracle':
+                    self.assertFalse(profiles)
+                    continue
+                self.assertEqual(len(profiles), 1)
+                entry = profiles[0]
+                self.assertEqual((entry['types'], entry['variants'], entry['releases'], entry['mode']),
+                                 (['container'], ['default'], ['10'], '0600'))
+                config = configparser.ConfigParser()
+                config.read_string(entry['content'])
+                self.assertEqual(config['connection']['interface-name'], 'eth0')
+                self.assertTrue(config.getboolean('connection', 'autoconnect'))
+                self.assertEqual(config['ipv4']['method'], 'auto')
+                self.assertEqual(config['ipv6']['method'], 'auto')
+
     def test_el10_dhclient_normalization_covers_rocky_and_oracle_defaults(self):
         rocky = self.root / 'images_yaml/rockylinux.yaml'
         rocky_actions = chr(10).join([
@@ -214,6 +258,41 @@ class ImageSourceRefreshTests(unittest.TestCase):
         image_source_compat.normalize(self.root)
         self.assertEqual(before, self.snapshot())
 
+
+    def test_suse_leap_161_and_tumbleweed_network_refresh(self):
+        from image_source_compat import opensuse_network
+        original = verify((SCRIPTS.parents[1] / 'images_yaml/opensuse.yaml').read_text())
+        original['actions'] = [entry for entry in original['actions'] if 'enable wicked.service' not in entry['action']]
+        entries = original['files'] + original['packages']['sets'] + original['actions']
+        for entry in entries:
+            if '16.0' in map(str, entry.get('releases', [])):
+                entry['releases'] = [r for r in entry['releases'] if str(r) != '16.1']
+        opensuse_network(original)
+        dhcp = next(e for e in entries if e.get('name') == 'eth0.network')
+        resolver = next(e for e in entries if 'stub-resolv.conf' in e.get('action', ''))
+        dracut = next(e for e in entries if 'dracut' in e.get('packages', []))
+        for entry in (dhcp, resolver, dracut):
+            self.assertIn('16.1', map(str, entry['releases']))
+        self.assertNotIn('cloud', dhcp['variants'])
+        self.assertEqual([a['releases'] for a in original['actions'] if 'enable wicked.service' in a['action']], [['tumbleweed', '15.6']])
+        before = hooks.serialize(original)
+        opensuse_network(original)
+        self.assertEqual(before, hooks.serialize(original))
+
+    def test_retained_leap_network_when_upstream_drops_legacy_templates(self):
+        from image_source_compat import opensuse_network
+        document = verify(DEFINITION)
+        opensuse_network(document)
+        first = hooks.serialize(document)
+        opensuse_network(document)
+        self.assertEqual(hooks.serialize(document), first)
+        self.assertEqual([(f['name'], f['types']) for f in document['files']],
+                         [('ifcfg-eth0', ['container']), ('ifcfg-eth0', ['vm']), ('ifcfg-enp5s0', ['vm'])])
+        for rule in document['files']:
+            self.assertEqual(rule['releases'], ['15.6'])
+            self.assertIn("BOOTPROTO='dhcp'", rule['content'])
+        self.assertTrue(any('/var/run/netconfig/resolv.conf' in a['action'] and a['releases'] == ['15.6']
+                            for a in document['actions']))
 
     def test_suse_dns_template_target_and_vendor_ssh_defaults_survive_refresh(self):
         import image_source_compat

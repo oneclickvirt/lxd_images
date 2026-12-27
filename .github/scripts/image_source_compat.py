@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 from append_image_actions import serialize, normalize_el_boot
 from verify_image_definitions import verify
-from image_ssh_identity import BUILD_HOOK
+from image_ssh_identity import BUILD_HOOK, FEDORA_POLICY, FEDORA_PRESET
 
 NATIVE_IMAGE_ARCHIVES = True
 
@@ -150,6 +150,15 @@ systemctl enable systemd-networkd.service
             break
     else:
         actions.append(network)
+
+
+def fedora_container_ssh(document):
+    """Use the packaged SSH daemon consistently across Fedora first boot."""
+    files = document.setdefault('files', [])
+    path = '/' + FEDORA_PRESET
+    files[:] = [entry for entry in files if entry.get('path') != path]
+    files.append({'path': path, 'generator': 'dump', 'types': ['container'],
+                  'content': FEDORA_POLICY})
 
 
 def rpm_vm_compat(document, distro):
@@ -322,6 +331,58 @@ fi
     actions = document.setdefault('actions', [])
     if hook not in actions:
         actions.append(hook)
+
+
+def opensuse_network(document):
+    """Retain wicked for Leap 15.6 and networkd for 16.x after source refresh."""
+    actions = document.setdefault('actions', [])
+    for entry in (document.get('files', []) + document.get('packages', {}).get('sets', []) + actions):
+        releases = entry.get('releases', [])
+        versions = {str(version) for version in releases}
+        if '16.0' not in versions or '16.1' in versions:
+            continue
+        if (entry.get('name') in ('eth0.network', 'enp5s0.network')
+                or '/run/systemd/resolve/' in entry.get('action', '')
+                or {'dracut', 'net-tools'}.intersection(entry.get('packages', []))):
+            releases.append(16.1 if 16.0 in releases else '16.1')
+    # Older LXD releases use eth0, while PCI bus 5 can expose enp5s0.
+    # Preserve the 15.6 assignments even if upstream retires those stanzas.
+    files = document.setdefault('files', [])
+    for interface, kind in [('eth0', 'container'), ('eth0', 'vm'), ('enp5s0', 'vm')]:
+        name = 'ifcfg-' + interface
+        path = '/etc/sysconfig/network/' + name
+        if not any(item.get('path') == path and kind in item.get('types', [kind])
+                   and '15.6' in map(str, item.get('releases', ['15.6'])) for item in files):
+            files.append({'name': name, 'path': path, 'generator': 'dump',
+                          'content': "STARTMODE='auto'\nBOOTPROTO='dhcp'",
+                          'types': [kind], 'releases': ['15.6']})
+    if not any('/var/run/netconfig/resolv.conf' in a['action'] and
+               '15.6' in map(str, a.get('releases', ['15.6'])) for a in actions):
+        actions.append({'trigger': 'post-packages', 'releases': ['15.6'],
+                        'action': '#!/bin/sh\nset -eu\numount -l /etc/resolv.conf || true\n'
+                                  'ln -sfn /var/run/netconfig/resolv.conf /etc/resolv.conf\n'})
+    missing = [r for r in ('tumbleweed', '15.6') if not any(
+        'systemctl enable wicked.service' in a['action'] and
+        r in map(str, a.get('releases', [r])) for a in actions)]
+    if missing:
+        actions.insert(0, {'trigger': 'post-packages', 'action':
+                        '#!/bin/sh\nset -eu\nsystemctl enable wicked.service\n',
+                        'releases': missing})
+
+
+def opensuse_https(document):
+    """Keep metadata and redirected package requests on HTTPS before zypper refresh."""
+    hook = {'trigger': 'post-unpack', 'action': r"""#!/bin/sh
+set -eu
+# hosted-suse-repository-https
+for repo in /etc/zypp/repos.d/*.repo; do
+  [ -f "$repo" ] || continue
+  sed -i -E 's@http://(download|cdn)\.opensuse\.org/@https://\1.opensuse.org/@g' "$repo"
+done
+"""}
+    actions = document.setdefault('actions', [])
+    if not any('hosted-suse-repository-https' in a['action'] for a in actions):
+        actions.insert(0, hook)
 
 
 def normalize(root):
@@ -515,6 +576,8 @@ kernel_path=$(find /boot -name "vmlinuz-${kver}" || true)"""
 
     path = root / 'images_yaml/opensuse.yaml'
     document = verify(path.read_text())
+    opensuse_https(document)
+    opensuse_network(document)
     # Upstream removed vim-minimal, so legacy text insertion no longer adds
     # the default variant's SSH server or certificate-verifying HTTP client.
     sets = document.setdefault('packages', {}).setdefault('sets', [])
@@ -645,6 +708,8 @@ done
                 document['actions'].append(kernel_hook)
         if path.stem in ('almalinux', 'centos', 'rockylinux', 'fedora'):
             rpm_vm_compat(document, path.stem)
+        if path.stem == 'fedora':
+            fedora_container_ssh(document)
         if path.stem in ('openeuler', 'opensuse'):
             vm_storage_drivers(document)
         if path.stem == 'rockylinux':

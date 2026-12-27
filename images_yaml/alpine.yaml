@@ -6,7 +6,7 @@ simplestream:
       secureboot: false
 source:
   downloader: alpinelinux-http
-  same_as: 3.21
+  same_as: 3.24
   url: https://dl-cdn.alpinelinux.org/alpine/
   keys:
   - |-

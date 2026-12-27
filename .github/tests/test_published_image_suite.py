@@ -15,7 +15,7 @@ from published_image_suite import matrix, automatic_published_matrix
 
 class PublishedSuiteTests(unittest.TestCase):
     def setUp(self):
-        self.assets = [{'name': name, 'tag': 'fixture'} for name in (
+        self.assets = [{'name': name, 'tag': 'fixture', 'size': 1} for name in (
             'debian_13_trixie_x86_64_default.zip', 'debian_13_trixie_x86_64_cloud.zip',
             'debian_13_trixie_aarch64_default_kvm.zip', 'debian_13_trixie_aarch64_cloud_kvm.zip',
             'fedora_44_44_amd64_default_kvm.zip')]

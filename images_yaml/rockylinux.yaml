@@ -87,7 +87,37 @@ targets:
       content: lxc.include = LXC_TEMPLATE_CONFIG/userns.conf
     - type: all
       content: lxc.arch = {{ image.architecture_kernel }}
+  lxd:
+    vm:
+      filesystem_options:
+      - options:
+        - -O
+        - ^metadata_csum_seed,^orphan_file
+        releases:
+        - 8
+        - 9
 files:
+- path: /etc/NetworkManager/system-connections/ocv-eth0.nmconnection
+  generator: dump
+  mode: '0600'
+  types:
+  - container
+  variants:
+  - default
+  releases:
+  - '10'
+  content: |
+    [connection]
+    id=eth0
+    type=ethernet
+    interface-name=eth0
+    autoconnect=true
+
+    [ipv4]
+    method=auto
+
+    [ipv6]
+    method=auto
 - name: hostname
   path: /etc/hostname
   generator: hostname
@@ -340,6 +370,13 @@ packages:
     - --setopt=minrate=262144
     - --setopt=timeout=30
     - --setopt=retries=3
+  - packages:
+    - systemd-udev
+    action: install
+    types:
+    - container
+    releases:
+    - '10'
 actions:
 - trigger: post-unpack
   action: |-

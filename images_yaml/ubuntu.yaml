@@ -308,6 +308,14 @@ targets:
       content: lxc.include = LXC_TEMPLATE_CONFIG/userns.conf
     - type: all
       content: lxc.arch = {{ image.architecture_personality }}
+  lxd:
+    vm:
+      filesystem_options:
+      - options:
+        - -O
+        - ^metadata_csum_seed,^orphan_file
+        releases:
+        - jammy
 files:
 - path: /etc/hostname
   generator: hostname
@@ -352,18 +360,22 @@ files:
   - desktop
 - name: meta-data
   generator: cloud-init
+  types:
+  - container
 - name: network-config
   generator: cloud-init
+  types:
+  - container
 - name: user-data
   generator: cloud-init
+  types:
+  - container
 - name: vendor-data
   generator: cloud-init
+  types:
+  - container
 - name: ext4
   generator: fstab
-  types:
-  - vm
-- name: lxd-agent
-  generator: lxd-agent
   types:
   - vm
 - path: /etc/default/grub.d/50-lxd.cfg
@@ -428,6 +440,11 @@ packages:
   - packages:
     - cloud-init
     action: install
+  - packages:
+    - lxd-agent-loader
+    action: install
+    types:
+    - vm
   - packages:
     - systemd-resolved
     action: install
