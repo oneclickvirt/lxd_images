@@ -9,10 +9,11 @@ import tempfile
 import zipfile
 
 from image_ssh_identity import KEY_PATH, runtime_files
+from vm_root_growth import GROW_ROOT, GROW_UNIT
 
 # Current releases use the normal producer. Legacy VM assets live under
 # kvm_images (not the distribution release used by container archives).
-SUPPORTED = re.compile(r'(debian_11_bullseye|ubuntu_18\.04_bionic|ubuntu_20\.04_focal)_'
+SUPPORTED = re.compile(r'(debian_11_bullseye|ubuntu_18\.04_bionic|ubuntu_20\.04_focal|fedora_41_41)_'
                        r'(amd64|x86_64|arm64|aarch64)_(default|cloud)_kvm\.zip')
 
 
@@ -55,6 +56,16 @@ def repair_guest(guest):
     files = runtime_files(names)
     if not files or not guest.is_file('/usr/sbin/sshd'):
         raise ValueError('Missing packaged SSH server or systemd service')
+    # Retained Debian and Ubuntu guests assumed SCSI even on virtio-blk.
+    # Replace only that specific hook, leaving cloud-init-only images alone.
+    for service in ('incus-growpart', 'lxd-growpart'):
+        path = '/etc/systemd/system/' + service + '.service'
+        if guest.is_file(path) and b'growpart /dev/sda 2' in guest.read_file(path):
+            if not guest.is_file('/usr/bin/growpart') or not guest.is_file('/sbin/resize2fs', followsymlinks=True):
+                raise ValueError('Missing guest partition growth tools')
+            write_config(guest, '/usr/local/sbin/image-grow-root', GROW_ROOT)
+            guest.chmod(0o755, '/usr/local/sbin/image-grow-root')
+            write_config(guest, path, GROW_UNIT)
     for directory in ('/etc/ssh', '/etc/dropbear'):
         if guest.is_dir(directory):
             for name in guest.ls(directory):
@@ -75,6 +86,45 @@ def repair_guest(guest):
                 guest.write(path, updated.encode())
 
 
+def fix_fedora_boot(guest, root):
+    """Resolve the builder's temporary BLS paths against the guest /boot."""
+    root_uuid = guest.vfs_uuid(root)
+    if not re.fullmatch(r'[a-fA-F0-9-]{36}', root_uuid):
+        raise ValueError('Unexpected Fedora root filesystem UUID')
+    entries = guest.glob_expand('/boot/loader/entries/*.conf')
+    if not entries:
+        raise ValueError('Missing Fedora boot entries')
+    for path in entries:
+        lines = guest.read_lines(path)
+        seen = set()
+        for i, line in enumerate(lines):
+            parts = line.split()
+            if not parts or parts[0] not in ('linux', 'initrd', 'options'):
+                continue
+            field = parts[0]
+            seen.add(field)
+            if field == 'options':
+                # The old EFI menu uses $kernelopts without a grubenv on disk.
+                options = [v for v in parts[1:] if v != '$kernelopts' and not v.startswith('root=')]
+                options += ['root=UUID=' + root_uuid, 'ro', 'console=tty1', 'console=ttyS0', 'console=ttyAMA0']
+                lines[i] = 'options ' + ' '.join(dict.fromkeys(options))
+                continue
+            paths = []
+            for original in parts[1:]:
+                name = Path(original).name
+                image = '/boot/' + name
+                if (not re.fullmatch(r'(vmlinuz|initramfs)-[\w.+-]+', name)
+                        or not guest.is_file(image) or not guest.filesize(image)):
+                    raise ValueError('Missing Fedora kernel or initramfs')
+                paths.append(image)
+            if not paths:
+                raise ValueError('Empty Fedora boot path')
+            lines[i] = ' '.join([field] + paths)
+        if seen != {'linux', 'initrd', 'options'}:
+            raise ValueError('Incomplete Fedora boot entry')
+        write_config(guest, path, '\n'.join(lines) + '\n')
+
+
 def repair_disk(disk, match):
     import guestfs
     validate_disk(disk)
@@ -90,6 +140,8 @@ def repair_disk(disk, match):
         if guest.inspect_get_arch(root) != arch or guest.inspect_get_distro(root) != match[1].split('_')[0]:
             raise ValueError('VM identity mismatch')
         guest.mount(root, '/')
+        if match[1] == 'fedora_41_41':
+            fix_fedora_boot(guest, root)
         repair_guest(guest)
         guest.umount_all()
         guest.shutdown()

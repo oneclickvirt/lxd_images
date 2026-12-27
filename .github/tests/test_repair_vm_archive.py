@@ -62,3 +62,39 @@ class RetainedVMTests(unittest.TestCase):
             with zipfile.ZipFile(path) as z:
                 self.assertEqual(z.read('lxd.tar.xz'), b'metadata')
                 self.assertEqual(z.read('disk.qcow2'), b'fixed')
+
+    def test_fedora_validates_guest_paths_and_rejects_missing_kernel(self):
+        from repair_vm_archive import fix_fedora_boot
+        from unittest.mock import Mock
+        guest = Mock()
+        guest.vfs_uuid.return_value = 'c4134828-377a-4b9d-ab90-b72e97430919'
+        guest.glob_expand.return_value = ['/boot/loader/entries/example.conf']
+        guest.read_lines.side_effect = lambda p: ['title Example', 'linux /var/cache/lxd-imagebuilder.123/rootfs/boot/vmlinuz-6.17.10-100.fc41.aarch64',
+                                                  'initrd /var/cache/lxd-imagebuilder.123/rootfs/boot/initramfs-6.17.10-100.fc41.aarch64.img',
+                                                  'options $kernelopts root=/dev/loop0 quiet']
+        guest.is_symlink.return_value = False
+        fix_fedora_boot(guest, '/dev/sda2')
+        content = guest.write.call_args.args[1].decode()
+        self.assertIn('linux /boot/vmlinuz-', content)
+        self.assertIn('initrd /boot/initramfs-', content)
+        self.assertIn('options quiet root=UUID=' + guest.vfs_uuid.return_value, content)
+        self.assertNotIn('loop0', content)
+        guest.is_file.return_value = False
+        with self.assertRaises(ValueError):
+            fix_fedora_boot(guest, '/dev/sda2')
+
+    def test_debian_growth_hook_matches_both_builders_and_survives_refresh(self):
+        from image_source_compat import vm_root_growth
+        for prefix in ('incus', 'lxd'):
+            service = prefix + '-growpart.service'
+            action = 'cat >/etc/systemd/system/' + service + '\nExecStartPre=-/usr/bin/growpart /dev/sda 2'
+            entry = {'types': ['vm'], 'action': action}
+            doc = {'actions': [entry]}
+            vm_root_growth(doc)
+            self.assertIn('/etc/systemd/system/' + service, entry['action'])
+            self.assertIn('systemctl enable ' + service, entry['action'])
+            self.assertNotIn('/dev/sda', entry['action'])
+            self.assertNotIn('SERVICE_NAME', entry['action'])
+            first = entry['action']
+            vm_root_growth(doc)
+            self.assertEqual(first, entry['action'])
