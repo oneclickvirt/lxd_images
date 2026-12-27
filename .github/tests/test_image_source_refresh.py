@@ -274,10 +274,25 @@ class ImageSourceRefreshTests(unittest.TestCase):
         for entry in (dhcp, resolver, dracut):
             self.assertIn('16.1', map(str, entry['releases']))
         self.assertNotIn('cloud', dhcp['variants'])
-        self.assertEqual([a['releases'] for a in original['actions'] if 'enable wicked.service' in a['action']], [['tumbleweed']])
+        self.assertEqual([a['releases'] for a in original['actions'] if 'enable wicked.service' in a['action']], [['tumbleweed', '15.6']])
         before = hooks.serialize(original)
         opensuse_network(original)
         self.assertEqual(before, hooks.serialize(original))
+
+    def test_retained_leap_network_when_upstream_drops_legacy_templates(self):
+        from image_source_compat import opensuse_network
+        document = verify(DEFINITION)
+        opensuse_network(document)
+        first = hooks.serialize(document)
+        opensuse_network(document)
+        self.assertEqual(hooks.serialize(document), first)
+        self.assertEqual([(f['name'], f['types']) for f in document['files']],
+                         [('ifcfg-eth0', ['container']), ('ifcfg-eth0', ['vm']), ('ifcfg-enp5s0', ['vm'])])
+        for rule in document['files']:
+            self.assertEqual(rule['releases'], ['15.6'])
+            self.assertIn("BOOTPROTO='dhcp'", rule['content'])
+        self.assertTrue(any('/var/run/netconfig/resolv.conf' in a['action'] and a['releases'] == ['15.6']
+                            for a in document['actions']))
 
     def test_suse_dns_template_target_and_vendor_ssh_defaults_survive_refresh(self):
         import image_source_compat

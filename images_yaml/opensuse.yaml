@@ -275,6 +275,16 @@ files:
   content: |
     hostonly="no"
     add_drivers+=" virtio_scsi virtio_blk virtio_pci virtio_console sd_mod ext4 "
+- name: ifcfg-enp5s0
+  path: /etc/sysconfig/network/ifcfg-enp5s0
+  generator: dump
+  content: |-
+    STARTMODE='auto'
+    BOOTPROTO='dhcp'
+  types:
+  - vm
+  releases:
+  - '15.6'
 packages:
   manager: zypper
   update: true
@@ -388,6 +398,7 @@ actions:
     systemctl enable wicked.service
   releases:
   - tumbleweed
+  - '15.6'
 - trigger: post-unpack
   action: |-
     #!/bin/sh

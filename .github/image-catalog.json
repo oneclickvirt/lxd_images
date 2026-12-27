@@ -190,6 +190,12 @@
         "amd64",
         "arm64"
       ],
+      "manual_releases": [
+        {
+          "release": "15.6",
+          "version": "15.6"
+        }
+      ],
       "releases": [
         {
           "release": "16.0",

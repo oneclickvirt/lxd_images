@@ -334,7 +334,7 @@ fi
 
 
 def opensuse_network(document):
-    """Apply Leap's networkd policy to both 16.x releases after upstream sync."""
+    """Retain wicked for Leap 15.6 and networkd for 16.x after source refresh."""
     actions = document.setdefault('actions', [])
     for entry in (document.get('files', []) + document.get('packages', {}).get('sets', []) + actions):
         releases = entry.get('releases', [])
@@ -345,12 +345,29 @@ def opensuse_network(document):
                 or '/run/systemd/resolve/' in entry.get('action', '')
                 or {'dracut', 'net-tools'}.intersection(entry.get('packages', []))):
             releases.append(16.1 if 16.0 in releases else '16.1')
-    # Tumbleweed's LXC base now ships wicked disabled. Cloud-init still owns
-    # its own network rendering; only the service enablement is shared.
-    if not any('systemctl enable wicked.service' in entry['action'] for entry in actions):
+    # Older LXD releases use eth0, while PCI bus 5 can expose enp5s0.
+    # Preserve the 15.6 assignments even if upstream retires those stanzas.
+    files = document.setdefault('files', [])
+    for interface, kind in [('eth0', 'container'), ('eth0', 'vm'), ('enp5s0', 'vm')]:
+        name = 'ifcfg-' + interface
+        path = '/etc/sysconfig/network/' + name
+        if not any(item.get('path') == path and kind in item.get('types', [kind])
+                   and '15.6' in map(str, item.get('releases', ['15.6'])) for item in files):
+            files.append({'name': name, 'path': path, 'generator': 'dump',
+                          'content': "STARTMODE='auto'\nBOOTPROTO='dhcp'",
+                          'types': [kind], 'releases': ['15.6']})
+    if not any('/var/run/netconfig/resolv.conf' in a['action'] and
+               '15.6' in map(str, a.get('releases', ['15.6'])) for a in actions):
+        actions.append({'trigger': 'post-packages', 'releases': ['15.6'],
+                        'action': '#!/bin/sh\nset -eu\numount -l /etc/resolv.conf || true\n'
+                                  'ln -sfn /var/run/netconfig/resolv.conf /etc/resolv.conf\n'})
+    missing = [r for r in ('tumbleweed', '15.6') if not any(
+        'systemctl enable wicked.service' in a['action'] and
+        r in map(str, a.get('releases', [r])) for a in actions)]
+    if missing:
         actions.insert(0, {'trigger': 'post-packages', 'action':
                         '#!/bin/sh\nset -eu\nsystemctl enable wicked.service\n',
-                        'releases': ['tumbleweed']})
+                        'releases': missing})
 
 
 def opensuse_https(document):

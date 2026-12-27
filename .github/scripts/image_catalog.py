@@ -37,9 +37,33 @@ def validate(data):
     for config in data['distros'].values():
         if not config['releases'] or not config['variants'] or not config['architectures']:
             raise ValueError('empty upstream image axis')
-        for value in config['variants'] + config['architectures'] + [v for r in config['releases'] for v in r.values()]:
+        manual_releases = config.get('manual_releases', [])
+        if not isinstance(manual_releases, list):
+            raise ValueError('invalid manually selectable image releases')
+        for release in manual_releases:
+            if not isinstance(release, dict) or set(release) != {'release', 'version'}:
+                raise ValueError('invalid manually selectable image release')
+        current_names = {release['release'] for release in config['releases']}
+        manual_names = [release['release'] for release in manual_releases]
+        if len(manual_names) != len(set(manual_names)) or current_names.intersection(manual_names):
+            raise ValueError('duplicate manually selectable image release')
+        for value in (config['variants'] + config['architectures'] +
+                      [v for r in config['releases'] + manual_releases for v in r.values()]):
             if not re.fullmatch('[A-Za-z0-9_.-]+',value):
                 raise ValueError('invalid upstream axis value')
+    return data
+
+
+def preserve_manual_releases(data, previous):
+    """Carry explicit retired-release build support through source refreshes."""
+    old_distros = previous.get('distros', {}) if isinstance(previous, dict) else {}
+    for distro, config in data.get('distros', {}).items():
+        old_config = old_distros.get(distro, {})
+        current_names = {release['release'] for release in config.get('releases', [])}
+        retained = [release for release in old_config.get('manual_releases', [])
+                    if release.get('release') not in current_names]
+        if retained:
+            config['manual_releases'] = retained
     return data
 
 
@@ -57,12 +81,15 @@ def refresh_catalog(root, commit, deadline):
                 time.sleep(min(2**attempt,max(0,deadline-time.monotonic())))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         distros=dict(pool.map(fetch,sorted(DISTROS)))
-    data=validate({'schema':1,'source_commit':commit,'distros':distros})
-    path=root/'.github/image-catalog.json';path.parent.mkdir(parents=True,exist_ok=True)
+    path=root/'.github/image-catalog.json'
+    previous=json.loads(path.read_text()) if path.is_file() else {}
+    data=preserve_manual_releases({'schema':1,'source_commit':commit,'distros':distros}, previous)
+    data=validate(data)
+    path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(json.dumps(data,indent=2,sort_keys=True)+'\n')
 
 
-def matrix(data, repo, distro='all', scope='current', kind='container', architecture='all', exact_release='', variant=''):
+def matrix(data, repo, distro='all', scope='current', kind='container', architecture='all', exact_release='', variant='', include_manual_releases=True):
     if distro != 'all' and distro not in DISTROS: raise ValueError('unknown distribution')
     arches = ['amd64'] if repo=='lxc_amd64_images' else ['arm64'] if repo=='lxc_arm_images' else ['amd64','arm64']
     if architecture != 'all': arches=[a for a in arches if a==architecture]
@@ -71,8 +98,14 @@ def matrix(data, repo, distro='all', scope='current', kind='container', architec
         if distro != 'all' and distro != name: continue
         if kind == 'vm' and name in ('kali','oracle'): continue
         if variant and variant not in config['variants']: raise ValueError('unknown image variant')
-        for release in config['releases']:
-            if exact_release and exact_release != release['release']: continue
+        releases = config['releases']
+        if exact_release and include_manual_releases:
+            # Retired, explicitly maintained versions are available only to an
+            # exact manual selection. Schedules and broad manual builds never
+            # expand to the historical list.
+            releases = releases + config.get('manual_releases', [])
+        for release in releases:
+            if exact_release and exact_release not in (release['release'], release['version']): continue
             if not exact_release and scope != 'full' and release['release'] in ('forky','snapshot','edge'): continue
             for arch in arches:
                 if arch in config['architectures']:
@@ -102,6 +135,20 @@ def automatic_matrix(value, policy):
                         if tuple(row[field] for field in ('distro', 'release', 'arch', 'kind')) not in blocked]}
 
 
+def selection(data, distro, exact_release=''):
+    if distro not in DISTROS:
+        raise ValueError('unknown distribution')
+    config = data['distros'][distro]
+    releases = config['releases']
+    if exact_release:
+        requested = set(exact_release.split())
+        releases = [release for release in releases + config.get('manual_releases', [])
+                    if release['release'] in requested or release['version'] in requested]
+        if len(releases) != len(requested):
+            raise ValueError('unknown exact image release')
+    return {'releases': releases, 'variants': config['variants']}
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('command',choices=['selection','matrix'])
     parser.add_argument('--catalog',default='.github/image-catalog.json');parser.add_argument('--distro',default='all')
@@ -110,12 +157,13 @@ def main():
     parser.add_argument('--arch',choices=['all','amd64','arm64','x86_64','aarch64'],default='all')
     args=parser.parse_args();data=validate(json.loads(Path(args.catalog).read_text()))
     if args.command=='selection':
-        config=data['distros'][args.distro]
+        config=selection(data,args.distro,args.release)
         print(' '.join(r['release'] for r in config['releases']))
         print(' '.join(r['version'] for r in config['releases']))
         print(' '.join(config['variants']))
     else:
-        value=matrix(data,os.environ['GITHUB_REPOSITORY'].split('/')[-1],args.distro,args.scope,args.kind,args.arch,args.release,args.variant)
+        value=matrix(data,os.environ['GITHUB_REPOSITORY'].split('/')[-1],args.distro,args.scope,args.kind,args.arch,args.release,args.variant,
+                     include_manual_releases=os.environ.get('CI_IMAGE_AUTOMATIC') != 'true')
         if os.environ.get('CI_IMAGE_AUTOMATIC') == 'true':
             original_count = len(value['include'])
             policy = json.loads(Path('.github/image-build-quarantine.json').read_text())
