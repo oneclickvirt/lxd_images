@@ -344,6 +344,21 @@ def opensuse_network(document):
                         'releases': ['tumbleweed']})
 
 
+def opensuse_https(document):
+    """Keep metadata and redirected package requests on HTTPS before zypper refresh."""
+    hook = {'trigger': 'post-unpack', 'action': r"""#!/bin/sh
+set -eu
+# hosted-suse-repository-https
+for repo in /etc/zypp/repos.d/*.repo; do
+  [ -f "$repo" ] || continue
+  sed -i -E 's@http://(download|cdn)\.opensuse\.org/@https://\1.opensuse.org/@g' "$repo"
+done
+"""}
+    actions = document.setdefault('actions', [])
+    if not any('hosted-suse-repository-https' in a['action'] for a in actions):
+        actions.insert(0, hook)
+
+
 def normalize(root):
     path = root / 'images_yaml/debian.yaml'
     document = verify(path.read_text())
@@ -535,6 +550,7 @@ kernel_path=$(find /boot -name "vmlinuz-${kver}" || true)"""
 
     path = root / 'images_yaml/opensuse.yaml'
     document = verify(path.read_text())
+    opensuse_https(document)
     opensuse_network(document)
     # Upstream removed vim-minimal, so legacy text insertion no longer adds
     # the default variant's SSH server or certificate-verifying HTTP client.
