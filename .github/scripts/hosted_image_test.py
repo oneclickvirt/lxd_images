@@ -87,6 +87,48 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, timeout=kwargs.pop('timeout', 120), env=environment, **kwargs)
 
 
+def rootfs_has_regular_file(rootfs, target):
+    """Check whether a raw rootfs provides a writable template destination."""
+    target=target.lstrip('/')
+    def record(member, current):
+        name=member.name
+        while name.startswith('./'):
+            name=name[2:]
+        if name.rstrip('/')==target:
+            return member.isfile()
+        return current
+
+    if rootfs.name.endswith('.tar.zst'):
+        zstd=shutil.which('zstd')
+        if not zstd:
+            raise RuntimeError('zstd is required to inspect a compressed rootfs')
+        process=subprocess.Popen([zstd,'-dcq',str(rootfs)],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        found=False
+        try:
+            with tarfile.open(fileobj=process.stdout,mode='r|') as archive:
+                for member in archive:
+                    found=record(member,found)
+            error=process.stderr.read().decode(errors='replace').strip()
+            code=process.wait()
+            if code:
+                raise RuntimeError('cannot inspect zstd rootfs: '+error[-1000:])
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            if process.stdout:
+                process.stdout.close()
+            if process.stderr:
+                process.stderr.close()
+        return found
+
+    found=False
+    with tarfile.open(rootfs,mode='r:*') as archive:
+        for member in archive:
+            found=record(member,found)
+    return found
+
+
 def kvm_available():
     try:
         with open('/dev/kvm','rb') as kvm:
@@ -718,7 +760,10 @@ def unpack(path, folder, runtime):
     # Raw LXC/PVE archives require consumer-provided DNS, just as pct create
     # supplies nameserver settings. Use the disposable bridge DNS, never the
     # host's loopback stub resolver, and retain this provisioning after restart.
-    templates['/etc/resolv.conf']=('resolv.conf.tpl','nameserver {{ config_get("user.hosted_dns", "") }}\n')
+    if rootfs_has_regular_file(path,'/etc/resolv.conf'):
+        templates['/etc/resolv.conf']=('resolv.conf.tpl','nameserver {{ config_get("user.hosted_dns", "") }}\n')
+    else:
+        print('Rootfs has no regular /etc/resolv.conf; guest network provisioning will create DNS configuration')
     value+='templates:\n'
     for target,(name,content) in templates.items():
         value+=f'  {target}:\n    when: [create]\n    template: {name}\n'
