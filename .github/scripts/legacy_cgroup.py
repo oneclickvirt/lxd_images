@@ -140,7 +140,10 @@ with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     image = Path('/opt/test') / os.environ['OCV_TEST_IMAGE']
     metadata, rootfs = unpack(image, folder, 'lxd')
-    native_test(folder, metadata, rootfs, cli='/snap/bin/lxc')
+    # This compatibility guest runs on a nested ARM host with a directory
+    # storage pool. Creating the retired Oracle 7 rootfs can exceed the
+    # normal two-minute initialization budget even when the guest is bootable.
+    native_test(folder, metadata, rootfs, cli='/snap/bin/lxc', init_timeout=360)
 """, timeout=1200)
             note = path.name + ' passed boot, network, SSH listener and restart only with cgroup v1.'
             print('::warning::' + note)

@@ -225,7 +225,7 @@ class InitialGuestTimeout(RuntimeError):
     """The first native guest failed its readiness checks."""
 
 
-def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
+def native_test(folder, metadata, rootfs, vm=False, cli='incus', init_timeout=120):
     alias='image-'+uuid.uuid4().hex[:12]; name='test-'+uuid.uuid4().hex[:12]
     prefix=['sudo', cli]
     def execute(script):
@@ -253,7 +253,7 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
         run(prefix+['image','import',str(metadata),str(rootfs),'--alias',alias],timeout=180)
         command=prefix+['init',alias,name,'-c','limits.memory=1GiB']
         if vm: command+=['--vm','-c','security.secureboot=false']
-        run(command)
+        run(command, timeout=init_timeout)
         if vm and cli == 'incus':
             # Incus derives the CD serial from its device name. The upstream
             # loader expects scsi-0QEMU_QEMU_CD-ROM_incus_agent, so this must

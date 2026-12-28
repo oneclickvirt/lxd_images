@@ -215,6 +215,25 @@ class FirmwareFallbackTests(unittest.TestCase):
 
 
 class NativeStartupDiagnosticsTests(unittest.TestCase):
+    def test_native_container_init_timeout_can_be_extended_for_nested_compatibility_hosts(self):
+        commands = []
+        boots = {'count': 0}
+
+        def execute(command, **kwargs):
+            commands.append((command, kwargs))
+            if command[2] == 'exec':
+                boots['count'] += 1
+                return subprocess.CompletedProcess(command, 0, 'boot-' + str(boots['count']), '')
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        with mock.patch.object(runtime, 'run', side_effect=execute), \
+                mock.patch.object(runtime.subprocess, 'run'):
+            runtime.native_test(Path('/tmp'), SimpleNamespace(name='image.tar.xz'),
+                                Path('/tmp/rootfs.tar.xz'), cli='/snap/bin/lxc', init_timeout=360)
+
+        init_call = next(kwargs for command, kwargs in commands if command[2] == 'init')
+        self.assertEqual(init_call['timeout'], 360)
+
     def test_native_vm_without_share_drivers_uses_the_loader_cd_serial(self):
         # Incus 6 derives a SCSI serial as incus_<device name>; the image's
         # distrobuilder agent loader mounts this exact by-id path.
