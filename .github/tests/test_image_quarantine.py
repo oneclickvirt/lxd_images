@@ -11,7 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / '.github/scripts'))
-from image_catalog import automatic_matrix
+from image_catalog import automatic_matrix, matrix
 
 
 class AutomatedImagePolicyTests(unittest.TestCase):
@@ -50,6 +50,17 @@ class AutomatedImagePolicyTests(unittest.TestCase):
             self.assertEqual(len(dispatches), 1 if ROOT.name.startswith('lxc_') else 2)
             self.assertTrue(all('--field automatic=true' in call for call in dispatches))
             self.assertTrue(all('workflow run hosted-build.yml' in call for call in dispatches))
+
+    def test_repaired_stonking_arm_vm_remains_in_automatic_builds(self):
+        catalog = json.loads((ROOT / '.github/image-catalog.json').read_text())
+        ubuntu = catalog['distros']['ubuntu']
+        if 'stonking' not in {row['release'] for row in ubuntu['releases']}:
+            self.skipTest('Stonking no longer in the upstream catalogue')
+        policy = json.loads((ROOT / '.github/image-build-quarantine.json').read_text())
+        rows = matrix(catalog, ROOT.name, distro='ubuntu', architecture='arm64',
+                      kind='vm', include_manual_releases=False)
+        selected = automatic_matrix(rows, policy)['include']
+        self.assertEqual(sum(row['release'] == 'stonking' for row in selected), 1)
 
     def test_only_the_exact_failed_architecture_and_kind_are_quarantined(self):
         rows = [{'distro': 'debian', 'release': 'trixie', 'arch': arch, 'kind': kind}
