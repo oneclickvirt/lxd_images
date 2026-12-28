@@ -153,20 +153,35 @@ def current_el10_boot_for_lxd(root, distro, payload):
     if distro not in ('almalinux', 'rockylinux'):
         raise ValueError('Unsupported maintained EL10 VM recipe')
     upstream = verify(payload)
-    hooks = [hook for hook in upstream.get('actions', [])
-             if hook.get('trigger') == 'post-files' and hook.get('types') == ['vm']
-             and [str(release) for release in hook.get('releases', [])] == ['10']
-             and 'menuentry' in hook['action'] and 'dracut' in hook['action']]
+    def el10_vm_hook(hook):
+        return (hook.get('trigger') == 'post-files' and hook.get('types') == ['vm']
+                and '10' in map(str, hook.get('releases', []))
+                and not hook.get('architectures') and not hook.get('variants'))
+
+    def maintained_boot(hook):
+        if not el10_vm_hook(hook) or 'dracut' not in hook['action']:
+            return False
+        # lxc-ci now shares a BLS recipe between EL9 and EL10. Keep the
+        # separate older menuentry format for pinned source snapshots.
+        if 'menuentry' in hook['action'] and len(hook['releases']) == 1:
+            return True
+        return all(part in hook['action'] for part in (
+            'grub2-mkconfig', 'GRUB_ENABLE_BLSCFG=true', 'grubby --update-kernel=',
+            'DISTROBUILDER_ROOT_UUID'))
+
+    hooks = [hook for hook in upstream.get('actions', []) if maintained_boot(hook)]
     if len(hooks) != 1:
         raise ValueError('Maintained ' + distro + ' EL10 VM boot hook contract changed')
     path = root / 'images_yaml' / (distro + '.yaml')
     document = verify(path.read_text())
     actions = document.setdefault('actions', [])
-    actions[:] = [hook for hook in actions if not (
-        hook.get('trigger') == 'post-files' and hook.get('types') == ['vm']
-        and [str(release) for release in hook.get('releases', [])] == ['10']
-        and ('menuentry' in hook['action'] or 'grub2-mkconfig' in hook['action']))]
+    for existing in actions.copy():
+        if el10_vm_hook(existing) and ('menuentry' in existing['action'] or 'grub2-mkconfig' in existing['action']):
+            existing['releases'] = [v for v in existing['releases'] if str(v) != '10']
+            if not existing['releases']:
+                actions.remove(existing)
     hook = dict(hooks[0])
+    hook['releases'] = [10]
     hook['action'] = hook['action'].replace('DISTROBUILDER_', 'LXD_IMAGEBUILDER_')
     position = next((index for index, entry in enumerate(actions)
                      if 'hosted-rpm-efi-forwarder' in entry['action']), len(actions))

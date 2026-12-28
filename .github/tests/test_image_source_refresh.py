@@ -48,6 +48,41 @@ class ImageSourceRefreshTests(unittest.TestCase):
                 self.assertEqual(len(verify(path.read_text())['actions']), 3)
                 self.assertIn('latest vendor boot change', path.read_text())
 
+    def test_shared_el9_el10_bls_hook_only_replaces_el10_and_keeps_kernel_recovery(self):
+        for distro in ('almalinux', 'rockylinux'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                source = verify(DEFINITION)
+                source['actions'] = [
+                    {'trigger': 'post-files', 'types': ['vm'], 'releases': [9, '10'],
+                     'action': 'grub2-mkconfig -o old'},
+                    {'trigger': 'post-files', 'types': ['vm'], 'action': '# hosted-rpm-efi-forwarder'},
+                ]
+                path.write_text(hooks.serialize(source))
+                source['actions'][0]['action'] = """GRUB_ENABLE_BLSCFG=true
+grub2-mkconfig -o "${target}"
+grubby --update-kernel=/boot/vmlinuz-${kver} --args="root=${DISTROBUILDER_ROOT_UUID} ro"
+dracut --kver "${kver}" -f
+"""
+                payload = hooks.serialize(source)
+                for _ in range(2):
+                    refresh.current_el10_boot_for_lxd(self.root, distro, payload)
+                    hooks.normalize_el_boot(path)
+                    old, current, forwarder = verify(path.read_text())['actions']
+                    self.assertEqual(old['releases'], [9])
+                    self.assertEqual(old['action'], 'grub2-mkconfig -o old')
+                    self.assertEqual(current['releases'], [10])
+                    self.assertIn('LXD_IMAGEBUILDER_ROOT_UUID', current['action'])
+                    self.assertNotIn('DISTROBUILDER_', current['action'])
+                    self.assertIn('hosted-compatible-bls', current['action'])
+                    self.assertIn('/usr/lib/modules/', current['action'])
+                    self.assertIn('hosted-rpm-efi-forwarder', forwarder['action'])
+                before = path.read_bytes()
+                source['actions'].append(source['actions'][0].copy())
+                with self.assertRaisesRegex(ValueError, 'boot hook contract changed'):
+                    refresh.current_el10_boot_for_lxd(self.root, distro, hooks.serialize(source))
+                self.assertEqual(path.read_bytes(), before)
+
     def test_changed_el10_boot_contract_retains_the_existing_recipe(self):
         for distro in ('almalinux', 'rockylinux'):
             with self.subTest(distro=distro):
