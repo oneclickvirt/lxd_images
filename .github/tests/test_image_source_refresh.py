@@ -20,6 +20,16 @@ DEFINITION = "image:\n  distribution: fixture\nsource:\n  downloader: fixture\na
 
 
 class ImageSourceRefreshTests(unittest.TestCase):
+    def test_published_recipes_keep_oracle_container_labels_and_suse_storage_fixes(self):
+        recipes = SCRIPTS.parents[1] / 'images_yaml'
+        oracle = verify((recipes / 'oracle.yaml').read_text())
+        hook, = [a for a in oracle['actions'] if 'setfattr -h -x security.selinux' in a['action']]
+        self.assertEqual(hook['types'], ['container'])
+        suse = verify((recipes / 'opensuse.yaml').read_text())
+        drivers, = [f for f in suse['files'] if f.get('path') == '/etc/dracut.conf.d/50-hosted-storage.conf']
+        self.assertEqual(drivers['types'], ['vm'])
+        self.assertTrue({'virtio_scsi', 'virtio_blk', 'sd_mod'}.issubset(drivers['content'].split()))
+
     def test_lxd_el10_vm_boot_follows_the_maintained_hook_without_replacing_other_releases(self):
         for distro in ('almalinux', 'rockylinux'):
             with self.subTest(distro=distro):
@@ -200,8 +210,12 @@ dracut --kver "${kver}" -f
                 for recipe in (path, SCRIPTS.parents[1] / 'images_yaml' / path.name):
                     sets = verify(recipe.read_text())['packages']['sets']
                     matches = [s for s in sets if 'systemd-udev' in s['packages'] and s.get('types') == ['container']]
-                    self.assertEqual(matches, [{'action': 'install', 'packages': ['systemd-udev'],
-                                                'types': ['container'], 'releases': ['10']}])
+                    expected = {'action': 'install', 'packages': ['systemd-udev'],
+                                'types': ['container'], 'releases': ['10']}
+                    # The final Rocky recipe also runs rocky_download_budget.
+                    if distro == 'rockylinux' and recipe != path:
+                        expected['flags'] = ['--setopt=minrate=262144', '--setopt=timeout=30', '--setopt=retries=3']
+                    self.assertEqual(matches, [expected])
                 path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n')
                 hooks.normalize_el10(path)
                 self.assertEqual(len(verify(path.read_text())['packages']['sets']), 1)
