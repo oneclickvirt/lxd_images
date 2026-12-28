@@ -30,7 +30,17 @@ def published(publisher):
     return list(assets.values())
 
 
-def matrix(assets,repo,scope,kind):
+def matrix(assets, repo, scope, kind, image=''):
+    # Explicit requests include retained releases. Never test only part of a list.
+    requested = image.split()
+    if image:
+        if not 1 <= len(requested) <= 32 or len(set(requested)) != len(requested):
+            raise ValueError('specify 1 to 32 distinct published filenames')
+        if any(not re.fullmatch(r'[A-Za-z0-9_.-]+', name) for name in requested):
+            raise ValueError('invalid published filename')
+        names = set(requested)
+        assets = [asset for asset in assets if asset['name'] in names]
+        scope = 'full'
     rows=[]
     if scope not in ('smoke','full'):raise ValueError('invalid suite scope')
     if kind not in ('container','vm'):raise ValueError('invalid suite image type')
@@ -46,6 +56,11 @@ def matrix(assets,repo,scope,kind):
             elif not re.search(r'^(debian_(12_bookworm|13_trixie)|alpine_3\.24_3\.24)_',name):continue
             elif re.search(r'_cloud(?:_kvm)?\.',name):continue
         rows.append({'image':name,'tag':asset['tag'],'size':asset['size'],'digest':asset.get('digest'),'arch':arch,'runner':'ubuntu-24.04-arm' if arch=='arm64' else 'ubuntu-24.04'})
+    if requested:
+        missing = names.difference(row['image'] for row in rows)
+        if missing:
+            raise ValueError('no published images selected for these names, kind or architecture: '
+                             + ', '.join(sorted(missing)))
     if not rows:raise ValueError('no published images selected')
     return {'include':rows}
 
@@ -80,9 +95,8 @@ def main():
     publisher=Publisher(repo,os.environ['GH_TOKEN'])
     if args.command=='matrix':
         assets=published(publisher)
-        if os.environ.get('IMAGE'):
-            assets=[a for a in assets if a['name']==os.environ['IMAGE']]
-        value=matrix(assets,repo.split('/')[-1],'full' if os.environ.get('IMAGE') else args.scope,args.kind)
+        image = os.environ.get('IMAGE', '')
+        value = matrix(assets, repo.split('/')[-1], args.scope, args.kind, image)
         if os.environ.get('CI_IMAGE_AUTOMATIC') == 'true':
             before = len(value['include'])
             policy = json.loads(Path('.github/image-build-quarantine.json').read_text())

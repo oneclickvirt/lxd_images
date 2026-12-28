@@ -16,6 +16,8 @@ Find and verify current lxd_images operating-system image release assets for a c
 - Filter asset names using the requested OS and architecture; an empty match means unavailable, never substitute amd64 for ARM64.
 - Keep rootfs/LXC, Incus/LXD metadata pairs, QCOW2/KVM and ISO artifacts distinct. Review published checksum/validation metadata before importing; do not execute templates as programs.
 
+To retest published assets, set `image` in [Hosted published image tests](https://github.com/oneclickvirt/lxd_images/actions/workflows/hosted-tests.yml) to 1–32 distinct exact filenames separated by spaces. Submit containers and VMs separately with the corresponding `kind`. Missing or incompatible files fail selection. Leave the field empty to use `scope`.
+
 ## Install and update
 
 ```bash
