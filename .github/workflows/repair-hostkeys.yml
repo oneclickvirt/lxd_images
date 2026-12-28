@@ -109,7 +109,15 @@ jobs:
         fi
         python3 .github/scripts/verify_image_outputs.py "${assets[@]}"
         for file in "${assets[@]}"; do
+          # The two retired EL7 containers can require a v1 host after label
+          # repair. Builds, bulk repairs and all other files stay native-only.
+          case "$file" in
+            oracle_7_7_amd64_default.zip|oracle_7_7_arm64_default.zip)
+              if [[ -n "$SELECTED_IMAGE" ]]; then export OCV_CHECK_LEGACY_CGROUP=1; fi
+              ;;
+          esac
           python3 .github/scripts/hosted_image_test.py --file "$file" --runtime lxd
+          unset OCV_CHECK_LEGACY_CGROUP
         done
         printf '%s\n' "${assets[@]}" > "$RUNNER_TEMP/validated-images.txt"
     - name: Publish only the completely validated repaired image set

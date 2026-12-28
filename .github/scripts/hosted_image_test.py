@@ -834,7 +834,7 @@ def main():
             try:
                 native_test(folder,metadata,rootfs,vm=vm,cli='/snap/bin/lxc' if args.runtime=='lxd' else 'incus')
             except InitialGuestTimeout:
-                # Comparison of existing published assets only. Build and
+                # Comparison of existing published assets only. Build and bulk
                 # repair jobs still require a successful native first boot.
                 if vm or os.environ.get('OCV_CHECK_LEGACY_CGROUP') != '1':
                     raise

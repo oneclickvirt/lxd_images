@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-# No version wildcard. New builds and repairs must pass natively.
+# No version wildcard. Only previously published Oracle 7 containers may use a compatibility host.
 ARCHIVES = frozenset({
     'oracle_7_7_amd64_default.zip',
     'oracle_7_7_arm64_default.zip',
