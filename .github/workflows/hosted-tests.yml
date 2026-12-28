@@ -74,6 +74,7 @@ jobs:
       run: bash .github/scripts/prepare_hosted_runtime.sh lxd
     - name: Validate guest boot, SSH, network and restart
       env:
+        OCV_CHECK_LEGACY_CGROUP: '1'
         ASSETS: ${{ toJSON(matrix.assets) }}
       run: python3 .github/scripts/published_image_suite.py validate-batch
 env:
