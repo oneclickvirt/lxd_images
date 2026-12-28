@@ -90,9 +90,15 @@ elif name == 'growpart':
             self.assertIn('/etc/systemd/system/' + runtime + '-growpart.service', growth['action'])
             self.assertNotIn('/dev/sda', growth['action'])
             subprocess.run(['sh', '-n'], input=growth['action'], text=True, check=True)
+            grub, = document['files']
+            self.assertEqual(grub['releases'], ['stonking'])
+            self.assertEqual(grub['architectures'], ['arm64'])
+            self.assertEqual(grub['types'], ['vm'])
+            self.assertIn('${GRUB_CMDLINE_LINUX_DEFAULT} rw console=ttyAMA0', grub['content'])
+            subprocess.run(['sh', '-n'], input=grub['content'], text=True, check=True)
             network = document['actions'][-1]
             self.assertEqual(network['types'], ['vm'])
-            self.assertEqual(network['releases'], ['noble', 'resolute'])
+            self.assertEqual(network['releases'], ['noble', 'resolute', 'stonking'])
             self.assertNotIn('variants', network)
             self.assertIn('systemctl enable systemd-networkd.service', network['action'])
 
