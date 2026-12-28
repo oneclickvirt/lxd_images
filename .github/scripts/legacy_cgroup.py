@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -132,12 +133,13 @@ def validate(path):
                 bundle.seek(0)
                 run(*ssh, 'sudo tar -C /opt/test -xf -', stdin=bundle, timeout=600)
             run(*ssh, 'cd /opt/test && sudo env GITHUB_REPOSITORY=oneclickvirt/lxd_images '
-                'python3 -u - ' + path.name, input=b"""import sys, tempfile
+                'OCV_TEST_IMAGE=' + shlex.quote(path.name) + ' python3 -u -', input=b"""import os, tempfile
 from pathlib import Path
 from hosted_image_test import native_test, unpack
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
-    metadata, rootfs = unpack(Path(sys.argv[1]).resolve(), folder, 'lxd')
+    image = Path('/opt/test') / os.environ['OCV_TEST_IMAGE']
+    metadata, rootfs = unpack(image, folder, 'lxd')
     native_test(folder, metadata, rootfs, cli='/snap/bin/lxc')
 """, timeout=1200)
             note = path.name + ' passed boot, network, SSH listener and restart only with cgroup v1.'

@@ -76,6 +76,8 @@ class LegacyCgroupTests(unittest.TestCase):
                 self.assertIn('StrictHostKeyChecking=yes', args)
                 if 'python3 -u' in args[-1]:
                     self.assertIn(b'native_test(folder, metadata, rootfs', kwargs['input'])
+                    self.assertIn('OCV_TEST_IMAGE=' + name, args[-1])
+                    self.assertNotIn(b'sys.argv[1]', kwargs['input'])
                     raise subprocess.CalledProcessError(1, args)
         run.side_effect = command
         popen.return_value.poll.return_value = None
