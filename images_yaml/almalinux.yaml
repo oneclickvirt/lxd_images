@@ -383,18 +383,18 @@ packages:
     - '8'
     - '9'
   - packages:
-    - grub2-tools
-    - grubby
-    action: install
-    types:
-    - vm
-  - packages:
     - systemd-udev
     action: install
     types:
     - container
     releases:
     - '10'
+  - packages:
+    - grub2-tools
+    - grubby
+    action: install
+    types:
+    - vm
 actions:
 - trigger: post-unpack
   action: |-
@@ -596,86 +596,58 @@ actions:
   action: |-
     #!/bin/sh
     set -eux
+    kver=$(ls /boot/initramfs-*.img | sed -r 's#.*initramfs-(.+)\.img#\1#')
+    target=/boot/grub2/grub.cfg
 
-    # Track down the kernel
-    kver=$(basename /boot/initramfs-*.img | sed -r 's#initramfs-(.+)\.img#\1#' | head -n1)
-    if [ -z "$kver" ]; then
-      echo "No initramfs found in /boot!" >&2
-      exit 1
-    fi
+    # Boot the saved entry so kernel updates get picked up
+    printf 'GRUB_DEFAULT=saved\nGRUB_ENABLE_BLSCFG=true\n' >> /etc/default/grub
+    printf 'UPDATEDEFAULT=yes\nDEFAULTKERNEL=kernel-core\n' > /etc/sysconfig/kernel
 
-    # hosted-el10-kernel: kernel-core now keeps the RPM image under /usr/lib/modules.
-    if [ ! -s "/boot/vmlinuz-${kver}" ]; then
-      for candidate in "/usr/lib/modules/${kver}/vmlinuz" "/lib/modules/${kver}/vmlinuz"; do
-        if [ -s "$candidate" ]; then
-          cp "$candidate" "/boot/vmlinuz-${kver}"
-          break
-        fi
-      done
-    fi
-    kernel_path=$(find /boot -name "vmlinuz-${kver}" || true)
-    if [ -z "$kernel_path" ]; then
-      echo "Kernel image /boot/vmlinuz-${kver} not found!" >&2
-      ls -l /boot >&2
-      exit 1
-    fi
+    # Create grub.cfg file
+    grub2-mkconfig -o "${target}"
+    sed -i "s#root=[^ ]*#root=${LXD_IMAGEBUILDER_ROOT_UUID}#g" "${target}"
 
-    # Track down the root disk
-    root_dev=$(df / | tail -n1 | awk '{print $1}')
-    if [ -b "$root_dev" ]; then
-      root_uuid=$(blkid -s UUID -o value "$root_dev")
-      if [ -z "$root_uuid" ]; then
-        echo "Failed to get UUID for $root_dev" >&2
-        exit 1
-      fi
-    else
-      echo "Error: Root device $root_dev not found!" >&2
-      exit 1
-    fi
-
-    # Re-generate the initrd
-    . /etc/os-release
-    GRUB_ENTRY_NAME="${NAME} ${VERSION} ${kver}"
-    dracut --kver "${kver}" -f --no-hostonly --add-drivers "virtio_scsi virtio_console sd_mod ext4 virtio_blk virtio_pci scsi_mod" --install "blkid"
-
-
-    # Track down the EFI partition
-    disk_dev=$(lsblk -no pkname "$root_dev" | head -n1)
-    if [ -z "$disk_dev" ]; then
-      echo "Failed to find disk device for $root_dev" >&2
-      exit 1
-    fi
-    disk_dev="/dev/$disk_dev"
-
-    efi_part="${disk_dev}p1"
-    if [ ! -b "$efi_part" ]; then
-      echo "EFI partition $efi_part not found!" >&2
-      exit 1
-    fi
-
-    # Generate the grub configuration
-    mkdir -p /mnt/efi
-    mount "$efi_part" /mnt/efi
-
-    mkdir -p /mnt/efi/EFI/almalinux
-    cat > "/mnt/efi/EFI/almalinux/grub.cfg" <<EOF
-    set timeout=5
-    set default=0
-
-    menuentry '${GRUB_ENTRY_NAME}' {
-        set root=(hd0,gpt2)
-        linux /boot/vmlinuz-${kver} root=UUID=${root_uuid} ro console=tty1 console=ttyS0 console=ttyAMA0
-        initrd /boot/initramfs-${kver}.img
-    }
-
-    menuentry 'UEFI Firmware Settings' {
-        fwsetup
-    }
+    # Point the ESP at the main configuration
+    cat > /boot/efi/EFI/almalinux/grub.cfg << EOF
+    search --no-floppy --fs-uuid --set=dev ${LXD_IMAGEBUILDER_ROOT_UUID#UUID=}
+    set prefix=(\$dev)/boot/grub2
+    export \$prefix
+    configfile \$prefix/grub.cfg
     EOF
 
-    umount /mnt/efi
-    mkdir -p /boot/grub2
-    touch /boot/grub2/grubenv
+    # Update the default kernel command line, loop0p2 is still present there,
+    # which will be added by postinst scriptlets when installing or reinstalling
+    # a kernel. This fixes the rootfs mount on subsequent boots after upgrading
+    # the kernel.
+    if [ -f /etc/kernel/cmdline ]; then
+      sed -i "s#root=[^ ]*#root=${LXD_IMAGEBUILDER_ROOT_UUID}#g" /etc/kernel/cmdline
+    fi
+
+    # Update files in /boot/loader/entries/. `grubby` needs to be run after
+    # `grub2-mkconfig` as the latter overwrites files in /boot/loader/entries/.
+    # hosted-compatible-bls: retain upstream grubby and supply missing RPM boot metadata
+    mkdir -p /boot/grub2 /boot/loader/entries
+    if command -v grub2-editenv >/dev/null 2>&1 && [ ! -f /boot/grub2/grubenv ]; then
+      grub2-editenv /boot/grub2/grubenv create
+    fi
+    kernel="/boot/vmlinuz-${kver}"
+    if [ ! -s "$kernel" ]; then
+      for candidate in "/usr/lib/modules/${kver}/vmlinuz" "/lib/modules/${kver}/vmlinuz"; do
+        if [ -s "$candidate" ]; then cp "$candidate" "$kernel"; break; fi
+      done
+    fi
+    if [ ! -s "$kernel" ]; then echo "Kernel image $kernel not found" >&2; exit 1; fi
+    if ! grubby --update-kernel=/boot/vmlinuz-${kver} --args="root=${LXD_IMAGEBUILDER_ROOT_UUID} ro"; then
+      printf 'title AlmaLinux
+    version %s
+    linux /vmlinuz-%s
+    initrd /initramfs-%s.img
+    options root=%s ro console=tty0 console=ttyS0 console=ttyAMA0
+    ' "${kver}" "${kver}" "${kver}" "${LXD_IMAGEBUILDER_ROOT_UUID}" > "/boot/loader/entries/hosted-${kver}.conf"
+    fi
+
+    # Regenerate initramfs
+    dracut --kver "${kver}" -f
   types:
   - vm
   releases:

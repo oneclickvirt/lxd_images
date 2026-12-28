@@ -52,6 +52,8 @@ opensuse_15.6_15.6_arm64_cloud.zip
 opensuse_15.6_15.6_arm64_default.zip
 opensuse_16.0_16.0_arm64_cloud.zip
 opensuse_16.0_16.0_arm64_default.zip
+opensuse_16.1_16.1_arm64_cloud.zip
+opensuse_16.1_16.1_arm64_default.zip
 opensuse_tumbleweed_tumbleweed_arm64_cloud.zip
 opensuse_tumbleweed_tumbleweed_arm64_default.zip
 openwrt_25.12_25.12_arm64_default.zip

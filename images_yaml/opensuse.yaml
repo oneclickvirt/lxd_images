@@ -268,13 +268,6 @@ files:
   - vm
   variants:
   - desktop-kde
-- path: /etc/dracut.conf.d/50-hosted-storage.conf
-  generator: dump
-  types:
-  - vm
-  content: |
-    hostonly="no"
-    add_drivers+=" virtio_scsi virtio_blk virtio_pci virtio_console sd_mod ext4 "
 - name: ifcfg-enp5s0
   path: /etc/sysconfig/network/ifcfg-enp5s0
   generator: dump
@@ -285,6 +278,13 @@ files:
   - vm
   releases:
   - '15.6'
+- path: /etc/dracut.conf.d/50-hosted-storage.conf
+  generator: dump
+  types:
+  - vm
+  content: |
+    hostonly="no"
+    add_drivers+=" virtio_scsi virtio_blk virtio_pci virtio_console sd_mod ext4 "
 packages:
   manager: zypper
   update: true
@@ -382,6 +382,14 @@ packages:
     - ca-certificates
     action: install
 actions:
+- trigger: post-packages
+  action: |
+    #!/bin/sh
+    set -eu
+    systemctl enable wicked.service
+  releases:
+  - tumbleweed
+  - '15.6'
 - trigger: post-unpack
   action: |
     #!/bin/sh
@@ -391,14 +399,6 @@ actions:
       [ -f "$repo" ] || continue
       sed -i -E 's@http://(download|cdn)\.opensuse\.org/@https://\1.opensuse.org/@g' "$repo"
     done
-- trigger: post-packages
-  action: |
-    #!/bin/sh
-    set -eu
-    systemctl enable wicked.service
-  releases:
-  - tumbleweed
-  - '15.6'
 - trigger: post-unpack
   action: |-
     #!/bin/sh
