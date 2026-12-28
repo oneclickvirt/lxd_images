@@ -118,11 +118,16 @@ def repair_zip(path, target):
         squashfs = root / 'original.squashfs'
         with source.open(members['rootfs.squashfs']) as input_file, squashfs.open('wb') as output:
             shutil.copyfileobj(input_file, output)
-        subprocess.run(['unsquashfs', '-no-progress', '-d', str(root / 'rootfs'), str(squashfs)], check=True, timeout=300)
+        # Match the final container build filter. Restoring an Oracle ISO's
+        # SELinux label on a symlink can fail before we can even edit rootfs.
+        # Retain other xattrs, especially security.capability and POSIX ACLs.
+        labels = ['-xattrs-exclude', '^security[.]selinux$'] if path.name.startswith('oracle_') else []
+        subprocess.run(['unsquashfs', '-no-progress', *labels, '-d', str(root / 'rootfs'), str(squashfs)],
+                       check=True, timeout=300)
         install_ssh(root / 'rootfs', path.name)
         removed = repair_directory(root / 'rootfs')
         rebuilt = root / 'rebuilt.squashfs'
-        subprocess.run(['mksquashfs', str(root / 'rootfs'), str(rebuilt), '-noappend', '-no-progress',
+        subprocess.run(['mksquashfs', str(root / 'rootfs'), str(rebuilt), '-noappend', '-no-progress', *labels,
                         '-comp', 'xz', '-processors', '2', '-mem', '256M'], check=True, timeout=600)
         with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as output:
             for name, member in members.items():

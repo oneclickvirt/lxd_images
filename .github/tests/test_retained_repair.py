@@ -3,16 +3,47 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from image_ssh_identity import FEDORA_PRESET, FEDORA_POLICY
-from repair_image_hostkeys import repair_directory
+from repair_image_hostkeys import repair_directory, repair_zip
 from repair_leap import install_ssh, resolver_mountpoint
 from repair_published_selection import select
 
 
 class RetainedRepairTests(unittest.TestCase):
+    def test_only_oracle_container_repairs_filter_selinux_at_both_boundaries(self):
+        def squash(args, **options):
+            self.assertTrue(options['check'])
+            if args[0] == 'unsquashfs':
+                Path(args[args.index('-d') + 1]).mkdir()
+            else:
+                self.assertEqual(args[0], 'mksquashfs')
+                Path(args[2]).write_bytes(b'new rootfs')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for distro in ('oracle', 'fedora'):
+                src = Path(tmp) / (distro + '_7_7_arm64_default.zip')
+                dst = Path(tmp) / 'new.zip'
+                with zipfile.ZipFile(src, 'w') as archive:
+                    archive.writestr('lxd.tar.xz', b'original metadata')
+                    archive.writestr('rootfs.squashfs', b'old rootfs')
+                with patch('repair_image_hostkeys.subprocess.run', side_effect=squash) as run:
+                    repair_zip(src, dst)
+                self.assertEqual(run.call_count, 2)
+                for call in run.call_args_list:
+                    command = call.args[0]
+                    self.assertNotIn('-no-xattrs', command)
+                    if distro == 'oracle':
+                        self.assertEqual(command[command.index('-xattrs-exclude') + 1], '^security[.]selinux$')
+                    else:
+                        self.assertNotIn('-xattrs-exclude', command)
+                with zipfile.ZipFile(dst) as archive:
+                    self.assertEqual(archive.read('lxd.tar.xz'), b'original metadata')
+                    self.assertEqual(archive.read('rootfs.squashfs'), b'new rootfs')
+
     def test_group_variants_only_within_the_same_publication_lock(self):
         names = ['fedora_40_40_x86_64_cloud.zip', 'fedora_40_40_x86_64_default.zip',
                  'fedora_37_37_x86_64_cloud.zip']

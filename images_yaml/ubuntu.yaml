@@ -413,9 +413,20 @@ files:
   - arm64
   releases:
   - resolute
+  - stonking
   content: |
     [Manager]
     DefaultDeviceTimeoutSec=180s
+- path: /etc/default/grub.d/90-image-stonking-arm.cfg
+  generator: dump
+  types:
+  - vm
+  architectures:
+  - arm64
+  releases:
+  - stonking
+  content: |
+    GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} rw console=ttyAMA0"
 packages:
   manager: apt
   update: true
@@ -788,6 +799,7 @@ actions:
   releases:
   - noble
   - resolute
+  - stonking
   action: |
     #!/bin/sh
     set -eu

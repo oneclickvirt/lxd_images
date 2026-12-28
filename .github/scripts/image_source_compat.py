@@ -69,10 +69,10 @@ def rocky_download_budget(document):
 def ubuntu_arm_device_budget(document):
     """Keep EFI mandatory while ARM software emulation coldplugs devices."""
     # Jammy's older systemd does not support DefaultDeviceTimeoutSec.
-    # Keep the override scoped to the release with the observed coldplug fault.
+    # Apply the extended coldplug budget only to the affected Ubuntu 26.x VMs.
     config = {'path': '/etc/systemd/system.conf.d/50-image-arm-devices.conf',
               'generator': 'dump', 'types': ['vm'], 'architectures': ['arm64'],
-              'releases': ['resolute'],
+              'releases': ['resolute', 'stonking'],
               'content': '[Manager]\nDefaultDeviceTimeoutSec=180s\n'}
     files = document.setdefault('files', [])
     files[:] = [entry for entry in files if entry.get('path') != config['path']]
@@ -108,9 +108,18 @@ systemctl enable SERVICE_NAME.service
 
 def ubuntu_vm_compat(document):
     vm_root_growth(document)
+    # On Stonking ARM, first-boot presets run before the root remount. Let
+    # the initramfs mount the guest root writable and keep the PL011 console.
+    grub = {'path': '/etc/default/grub.d/90-image-stonking-arm.cfg',
+            'generator': 'dump', 'types': ['vm'], 'architectures': ['arm64'],
+            'releases': ['stonking'],
+            'content': 'GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} rw console=ttyAMA0"\n'}
+    files = document.setdefault('files', [])
+    files[:] = [entry for entry in files if entry.get('path') != grub['path']]
+    files.append(grub)
     actions = document['actions']
     network = {'trigger': 'post-packages', 'types': ['vm'],
-               'releases': ['noble', 'resolute'], 'action': '''#!/bin/sh
+               'releases': ['noble', 'resolute', 'stonking'], 'action': '''#!/bin/sh
 set -eu
 # hosted-ubuntu-vm-networkd
 # A generated netplan file still needs its renderer to start on every boot.

@@ -4,8 +4,8 @@
   "mcp": true,
   "files": {
     "agent/profile.json": "9595e3364d09c554cdf1ae982e79bc50ab4f3cf4fdb8be212a93c628d93de490",
-    "skills/oneclickvirt-lxd-images/SKILL.md": "6694c538fdc2253334630e9d5ec735e772791835c541926cbfbc7f1b5a0ef703",
-    "skills/oneclickvirt-lxd-images/SKILL_ZH.md": "2072be7c5301f0d0619e08abc79f406ac774a81cb82f8d2d5d470c145e6a0324",
+    "skills/oneclickvirt-lxd-images/SKILL.md": "b64b50b768e46281d37a528b3fc07562cc78313bc58bf015ce5db131792d512b",
+    "skills/oneclickvirt-lxd-images/SKILL_ZH.md": "e713e3c4cc7dc160ed1178d765a4f893e8b556771f62352f752de8d4ae2ccc2c",
     "agent/server.py": "f4fe673f355a9b8ab06b4f8c1f90251e0ad79e1d9324ee4d62eff5e12ac45b74"
   }
 }

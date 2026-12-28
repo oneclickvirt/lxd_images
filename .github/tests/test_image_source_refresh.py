@@ -20,6 +20,16 @@ DEFINITION = "image:\n  distribution: fixture\nsource:\n  downloader: fixture\na
 
 
 class ImageSourceRefreshTests(unittest.TestCase):
+    def test_published_recipes_keep_oracle_container_labels_and_suse_storage_fixes(self):
+        recipes = SCRIPTS.parents[1] / 'images_yaml'
+        oracle = verify((recipes / 'oracle.yaml').read_text())
+        hook, = [a for a in oracle['actions'] if 'setfattr -h -x security.selinux' in a['action']]
+        self.assertEqual(hook['types'], ['container'])
+        suse = verify((recipes / 'opensuse.yaml').read_text())
+        drivers, = [f for f in suse['files'] if f.get('path') == '/etc/dracut.conf.d/50-hosted-storage.conf']
+        self.assertEqual(drivers['types'], ['vm'])
+        self.assertTrue({'virtio_scsi', 'virtio_blk', 'sd_mod'}.issubset(drivers['content'].split()))
+
     def test_lxd_el10_vm_boot_follows_the_maintained_hook_without_replacing_other_releases(self):
         for distro in ('almalinux', 'rockylinux'):
             with self.subTest(distro=distro):
@@ -47,6 +57,41 @@ class ImageSourceRefreshTests(unittest.TestCase):
                 refresh.current_el10_boot_for_lxd(self.root, distro, hooks.serialize(maintained))
                 self.assertEqual(len(verify(path.read_text())['actions']), 3)
                 self.assertIn('latest vendor boot change', path.read_text())
+
+    def test_shared_el9_el10_bls_hook_only_replaces_el10_and_keeps_kernel_recovery(self):
+        for distro in ('almalinux', 'rockylinux'):
+            with self.subTest(distro=distro):
+                path = self.root / 'images_yaml' / (distro + '.yaml')
+                source = verify(DEFINITION)
+                source['actions'] = [
+                    {'trigger': 'post-files', 'types': ['vm'], 'releases': [9, '10'],
+                     'action': 'grub2-mkconfig -o old'},
+                    {'trigger': 'post-files', 'types': ['vm'], 'action': '# hosted-rpm-efi-forwarder'},
+                ]
+                path.write_text(hooks.serialize(source))
+                source['actions'][0]['action'] = """GRUB_ENABLE_BLSCFG=true
+grub2-mkconfig -o "${target}"
+grubby --update-kernel=/boot/vmlinuz-${kver} --args="root=${DISTROBUILDER_ROOT_UUID} ro"
+dracut --kver "${kver}" -f
+"""
+                payload = hooks.serialize(source)
+                for _ in range(2):
+                    refresh.current_el10_boot_for_lxd(self.root, distro, payload)
+                    hooks.normalize_el_boot(path)
+                    old, current, forwarder = verify(path.read_text())['actions']
+                    self.assertEqual(old['releases'], [9])
+                    self.assertEqual(old['action'], 'grub2-mkconfig -o old')
+                    self.assertEqual(current['releases'], [10])
+                    self.assertIn('LXD_IMAGEBUILDER_ROOT_UUID', current['action'])
+                    self.assertNotIn('DISTROBUILDER_', current['action'])
+                    self.assertIn('hosted-compatible-bls', current['action'])
+                    self.assertIn('/usr/lib/modules/', current['action'])
+                    self.assertIn('hosted-rpm-efi-forwarder', forwarder['action'])
+                before = path.read_bytes()
+                source['actions'].append(source['actions'][0].copy())
+                with self.assertRaisesRegex(ValueError, 'boot hook contract changed'):
+                    refresh.current_el10_boot_for_lxd(self.root, distro, hooks.serialize(source))
+                self.assertEqual(path.read_bytes(), before)
 
     def test_changed_el10_boot_contract_retains_the_existing_recipe(self):
         for distro in ('almalinux', 'rockylinux'):
@@ -165,8 +210,12 @@ class ImageSourceRefreshTests(unittest.TestCase):
                 for recipe in (path, SCRIPTS.parents[1] / 'images_yaml' / path.name):
                     sets = verify(recipe.read_text())['packages']['sets']
                     matches = [s for s in sets if 'systemd-udev' in s['packages'] and s.get('types') == ['container']]
-                    self.assertEqual(matches, [{'action': 'install', 'packages': ['systemd-udev'],
-                                                'types': ['container'], 'releases': ['10']}])
+                    expected = {'action': 'install', 'packages': ['systemd-udev'],
+                                'types': ['container'], 'releases': ['10']}
+                    # The final Rocky recipe also runs rocky_download_budget.
+                    if distro == 'rockylinux' and recipe != path:
+                        expected['flags'] = ['--setopt=minrate=262144', '--setopt=timeout=30', '--setopt=retries=3']
+                    self.assertEqual(matches, [expected])
                 path.write_text(DEFINITION + 'packages:\n  sets:\n  - action: install\n    packages: [systemd-udev]\n')
                 hooks.normalize_el10(path)
                 self.assertEqual(len(verify(path.read_text())['packages']['sets']), 1)
